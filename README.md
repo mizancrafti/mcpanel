@@ -29,7 +29,7 @@ No hace falta instalar `mcrcon`: el repositorio incluye su propio cliente RCON (
 ## Instalación
 
 ```bash
-git clone https://github.com/TU_USUARIO/mcpanel.git
+git clone https://github.com/mizancrafti/mcpanel.git
 cd mcpanel
 sudo ./install.sh --user minecraft --root /srv/minecraft
 ```
