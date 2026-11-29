@@ -1,0 +1,8 @@
+# configuración y datos locales (pueden tener contraseñas o textos privados)
+config.json
+data/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env

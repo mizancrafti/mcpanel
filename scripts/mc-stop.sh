@@ -1,0 +1,98 @@
+#!/bin/bash
+# Apagado con cuenta atrás para un servidor de Minecraft gestionado por systemd (para ExecStop=).
+# Uso:  mc-stop.sh <carpeta> <nombre-en-los-mensajes>
+#   p. ej.  ExecStop=/usr/local/bin/mc-stop.sh survival Survival
+# Comprobación SIN parar el servidor:   sudo -u minecraft /usr/local/bin/mc-stop.sh --test survival Survival
+# Necesita mc-rcon (cliente RCON incluido, solo usa Python estándar) instalado junto a este script o en /usr/local/bin.
+# El puerto y la contraseña RCON se leen de server.properties: no hay que escribirlos en la unidad.
+# Variables opcionales (se pueden poner en la unidad con Environment=):
+#   MC_ROOT (/srv/minecraft), MC_UNIT (<carpeta>.service), MC_TAG ([server]), MC_RCON (ruta de mc-rcon),
+#   MC_MSG_30 / MC_MSG_10 / MC_MSG_5 / MC_MSG_CLOSE: textos de los avisos (admiten códigos de color §).
+
+TEST=0
+if [ "$1" = "--test" ]; then TEST=1; shift; fi
+
+DIR="${1:?falta la carpeta del servidor}"
+NAME="${2:-$1}"
+ROOT="${MC_ROOT:-/srv/minecraft}"
+UNIT="${MC_UNIT:-$DIR.service}"
+TAG="${MC_TAG:-[server]}"
+S="${MC_SLEEP_SCALE:-1}"            # 0 solo para pruebas (sin esperas)
+PROPS="$ROOT/$DIR/server.properties"
+
+prop() { grep -m1 "^$1=" "$PROPS" 2>/dev/null | cut -d= -f2-; }
+
+HOST=127.0.0.1
+PORT="$(prop rcon.port)"; PORT="${PORT:-25575}"
+PASS="$(prop rcon.password)"
+
+# cliente RCON propio (no usa el "mcrcon" del sistema, que puede ser otro programa)
+HERE="$(dirname "$(readlink -f "$0")")"
+RCON="${MC_RCON:-}"
+if [ -z "$RCON" ]; then
+    for c in "$HERE/mc-rcon" /usr/local/bin/mc-rcon; do [ -x "$c" ] && { RCON="$c"; break; }; done
+fi
+rc() { "$RCON" -H "$HOST" -P "$PORT" -p "$PASS" "$@" > /dev/null || echo "[mc-stop] mc-rcon falló con: $*"; }
+
+if [ "$TEST" = 1 ]; then
+    echo "== mc-stop.sh --test (no para el servidor) =="
+    echo "usuario ......... $(id -un)"
+    echo "carpeta ......... $ROOT/$DIR   (unidad: $UNIT)"
+    echo "server.properties $([ -r "$PROPS" ] && echo 'legible' || echo "NO SE PUEDE LEER: $PROPS")"
+    echo "enable-rcon ..... '$(prop enable-rcon)'   (debe ser true)"
+    echo "rcon.port ....... $PORT"
+    echo "rcon.password ... $([ -n "$PASS" ] && echo "definida (${#PASS} caracteres)" || echo 'VACÍA')"
+    echo "mc-rcon ........ ${RCON:-NO ENCONTRADO (instálalo junto a mc-stop.sh o en /usr/local/bin)}"
+    echo "python3 ......... $(command -v python3 || echo 'NO ENCONTRADO') $(python3 --version 2>&1)"
+    echo "MainPID de $UNIT: $(systemctl show -p MainPID --value "$UNIT" 2>&1)"
+    echo "--- probando RCON con la orden 'list' (no escribe nada en el chat):"
+    out="$("${RCON:-/nonexistent}" -H "$HOST" -P "$PORT" -p "$PASS" "list" 2>&1)"; code=$?
+    echo "$out"
+    [ $code -eq 0 ] && echo "RESULTADO: RCON funciona." || echo "RESULTADO: RCON FALLA (código $code)."
+    exit 0
+fi
+
+if [ -z "$RCON" ]; then
+    echo "[mc-stop] no encuentro mc-rcon (debe estar junto a mc-stop.sh o en /usr/local/bin); systemd parará el servidor sin aviso"
+    exit 0
+fi
+
+if [ "$(prop enable-rcon)" != "true" ] || [ -z "$PASS" ]; then
+    echo "[mc-stop] RCON desactivado o sin contraseña en $PROPS; systemd parará el servidor sin aviso"
+    exit 0
+fi
+echo "[mc-stop] cuenta atrás de $NAME iniciada (RCON $HOST:$PORT)"
+
+# Igual que el panel: "say" por RCON saldría como [Rcon], así que se usa tellraw con nuestra etiqueta.
+say() {
+    local msg="${1//\\/\\\\}"       # escapar \ y " para el JSON
+    msg="${msg//\"/\\\"}"
+    rc "tellraw @a {\"text\":\"$TAG $msg\"}"
+}
+
+MSG_30="${MC_MSG_30:-§c[$NAME] §cReiniciando el servidor en 30 segundos... §cPreparense!}"
+MSG_10="${MC_MSG_10:-§c[$NAME] §cReiniciando en 10 segundos... §cApurate!}"
+MSG_5="${MC_MSG_5:-§c[$NAME] §cReiniciando en 5 segundos... §cAhora!}"
+MSG_CLOSE="${MC_MSG_CLOSE:-§a[$NAME] §aCerrando servidor...}"
+
+say "$MSG_30"
+sleep $((20 * S))
+say "$MSG_10"
+sleep $((5 * S))
+say "$MSG_5"
+sleep $((5 * S))
+say "$MSG_CLOSE"
+echo "[mc-stop] enviando save-all y stop"
+rc "save-all"
+rc "stop"
+
+# esperar a que el proceso principal termine de verdad (guardado del mundo), hasta 90 s
+PID="$(systemctl show -p MainPID --value "$UNIT" 2>/dev/null)"
+if [ "${PID:-0}" -gt 0 ] 2>/dev/null; then
+    for i in $(seq 1 90); do
+        kill -0 "$PID" 2>/dev/null || { echo "[mc-stop] el servidor terminó tras ${i} s"; exit 0; }
+        sleep 1
+    done
+    echo "[mc-stop] el servidor sigue vivo tras 90 s; systemd lo parará"
+fi
+exit 0

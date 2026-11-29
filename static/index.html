@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MC Panel</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 8 8%22 shape-rendering=%22crispEdges%22%3E%3Crect width=%228%22 height=%228%22 fill=%22%234fa23c%22/%3E%3Crect x=%220%22 y=%220%22 width=%221%22 height=%221%22 fill=%22%236ec65a%22/%3E%3Crect x=%224%22 y=%220%22 width=%221%22 height=%221%22 fill=%22%236ec65a%22/%3E%3Crect x=%227%22 y=%221%22 width=%221%22 height=%221%22 fill=%22%236ec65a%22/%3E%3Crect x=%220%22 y=%224%22 width=%221%22 height=%221%22 fill=%22%236ec65a%22/%3E%3Crect x=%227%22 y=%225%22 width=%221%22 height=%221%22 fill=%22%236ec65a%22/%3E%3Crect x=%220%22 y=%227%22 width=%221%22 height=%221%22 fill=%22%236ec65a%22/%3E%3Crect x=%227%22 y=%227%22 width=%221%22 height=%221%22 fill=%22%236ec65a%22/%3E%3Crect x=%222%22 y=%220%22 width=%221%22 height=%221%22 fill=%22%23357a2a%22/%3E%3Crect x=%226%22 y=%220%22 width=%221%22 height=%221%22 fill=%22%23357a2a%22/%3E%3Crect x=%220%22 y=%221%22 width=%221%22 height=%221%22 fill=%22%23357a2a%22/%3E%3Crect x=%224%22 y=%221%22 width=%221%22 height=%221%22 fill=%22%23357a2a%22/%3E%3Crect x=%227%22 y=%223%22 width=%221%22 height=%221%22 fill=%22%23357a2a%22/%3E%3Crect x=%221%22 y=%225%22 width=%221%22 height=%221%22 fill=%22%23357a2a%22/%3E%3Crect x=%220%22 y=%226%22 width=%221%22 height=%221%22 fill=%22%23357a2a%22/%3E%3Crect x=%226%22 y=%227%22 width=%221%22 height=%221%22 fill=%22%23357a2a%22/%3E%3Crect x=%221%22 y=%222%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%222%22 y=%222%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%221%22 y=%223%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%222%22 y=%223%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%225%22 y=%222%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%226%22 y=%222%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%225%22 y=%223%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%226%22 y=%223%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%223%22 y=%224%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%224%22 y=%224%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%222%22 y=%225%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%223%22 y=%225%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%224%22 y=%225%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%225%22 y=%225%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%222%22 y=%226%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%223%22 y=%226%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%224%22 y=%226%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%225%22 y=%226%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%222%22 y=%227%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3Crect x=%225%22 y=%227%22 width=%221%22 height=%221%22 fill=%22%23101410%22/%3E%3C/svg%3E">
+<style>
+  :root { --bg:#14161a; --card:#1d2026; --bd:#2d323b; --fg:#e3e6ea; --mut:#8b93a1; --ok:#3fb950; --bad:#f85149; --warn:#d29922; --ac:#ff4d4f; }
+  * { box-sizing: border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px system-ui, sans-serif; display:flex; flex-direction:column; }
+  header { padding:8px 14px; background:var(--card); border-bottom:1px solid var(--bd); display:flex; gap:18px; flex-wrap:wrap; align-items:center; }
+  header b { font-size:16px; } header .brand { display:flex; align-items:center; gap:8px; } .logo { width:22px; height:22px; border-radius:3px; image-rendering:pixelated; } header span { color:var(--mut); } header span i { color:var(--fg); font-style:normal; }
+  main { display:flex; flex:1; min-height:0; }
+  aside { width:230px; border-right:1px solid var(--bd); padding:10px; flex-shrink:0; overflow:auto; }
+  section { flex:1; padding:12px; min-width:0; min-height:0; display:flex; flex-direction:column; }
+  section > .bar { flex-shrink:0; }
+  #tab { flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; }
+  #tab > * { flex-shrink:0; }
+  #tab > #log { flex:1 1 0; min-height:200px; height:auto; }
+  #tab > .split { flex:1 1 0; min-height:0; }
+  .split > .l, .split > .rr { overflow:auto; min-height:0; }
+  .split > .rr { display:flex; flex-direction:column; }
+  .split > .rr > * { flex-shrink:0; }
+  .split > .rr > #lg, .split > .rr > #crash { flex:1 1 0; min-height:200px; height:auto !important; }
+  .b-start { background:#1c5d33; border-color:#2ea043; } .b-start:hover { background:#25783f; border-color:#3fb950; }
+  .b-restart { background:#6b4a0f; border-color:#d29922; } .b-restart:hover { background:#86600f; border-color:#e3b341; }
+  .b-stop { background:#6e1d1b; border-color:#f85149; } .b-stop:hover { background:#8c2623; border-color:#ff7b72; }
+  /* toda la fila es clicable (el JS dispara el primer enlace con acción de la fila) */
+  table tr:has(a[onclick]), .split > .l > div:has(> a[onclick]), .split > .l details > div > div:has(> a[onclick]) { cursor:pointer; }
+  .srv { padding:8px; border:1px solid var(--bd); border-radius:6px; margin-bottom:8px; cursor:pointer; background:var(--card); }
+  .srv.sel { border-color:var(--ac); } .srv small { display:block; color:var(--mut); margin-top:3px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; background:var(--mut); }
+  .dot.active { background:var(--ok); } .dot.failed { background:var(--bad); }
+  .dot.activating,.dot.deactivating { background:var(--warn); }
+  button { background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:5px; padding:5px 10px; cursor:pointer; }
+  button:hover { border-color:var(--ac); } button.red:hover { border-color:var(--bad); }
+  input[type=text], input[type=number], select { background:#0f1114; color:var(--fg); border:1px solid var(--bd); border-radius:5px; padding:6px; }
+  .bar { display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap; }
+  .tabs button.on { border-color:var(--ac); color:var(--ac); }
+  pre { background:#0b0c0e; border:1px solid var(--bd); border-radius:6px; padding:8px; margin:0; overflow:auto; white-space:pre-wrap; word-break:break-all; font:12px ui-monospace, monospace; }
+  textarea { width:100%; height:60vh; background:#0b0c0e; color:var(--fg); border:1px solid var(--bd); border-radius:6px; font:12px ui-monospace, monospace; padding:8px; }
+  table { width:100%; border-collapse:collapse; } td { padding:5px 8px; border-bottom:1px solid var(--bd); }
+  td.r { text-align:right; color:var(--mut); white-space:nowrap; }
+  /* filas alternas (cebra) y resaltado al pasar el ratón */
+  :root { --zebra: rgba(255,255,255,.055); --hover: rgba(255,77,79,.16); }
+  table tr:nth-child(even) td { background:var(--zebra); }
+  .split > .l > div, .split > .l details > div > div { padding:4px 8px; border-radius:4px; }
+  .split > .l > div:nth-of-type(even), .split > .l details > div > div:nth-of-type(even) { background:var(--zebra); }
+  :not(.pf) > .prow:nth-of-type(even), .pf > .prow.alt { background:var(--zebra); }
+  table tr:hover td, .split > .l > div:hover, .split > .l details > div > div:hover, .prow:hover { background:var(--hover); }
+  a { color:var(--ac); cursor:pointer; text-decoration:none; } .mut { color:var(--mut); } .err { color:var(--bad); }
+  /* formularios procedurales */
+  .prow { display:flex; gap:12px; padding:6px 8px; border-bottom:1px solid var(--bd); align-items:flex-start; }
+  .prow > label { width:280px; flex-shrink:0; word-break:break-all; } .prow label small, details.jn > summary small { display:block; color:var(--mut); font-size:11px; font-weight:400; white-space:pre-line; }
+  .prow .f { flex:1; min-width:0; } .prow input[type=text], .prow input[type=number], .prow select { width:100%; max-width:420px; }
+  details.jn { margin:4px 0 4px 14px; border-left:2px solid var(--bd); padding-left:10px; } details.jn > summary { cursor:pointer; padding:4px 0; font-weight:600; }
+  textarea.mini { height:60px; font-size:12px; } .bad { border-color:var(--bad) !important; }
+  /* MOTD */
+  .pal { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px; }
+  .pal button { width:26px; height:26px; padding:0; font-weight:700; } .pal button.f { width:auto; padding:0 8px; }
+  .motd-in { font-family:ui-monospace,monospace; }
+  .motd-pv { background:#151515; border:2px solid #000; padding:8px 10px; max-width:520px; font:16px/1.25 ui-monospace, monospace; min-height:48px; white-space:pre; overflow:hidden; margin-top:6px; }
+  .mrow { display:flex; gap:6px; align-items:center; max-width:760px; margin-bottom:4px; } .mrow input { flex:1; min-width:0; }
+  .al { display:flex; gap:2px; } .al button { padding:2px 8px; } .mw { width:84px; text-align:right; font-size:11px; color:var(--mut); }
+  .lv-WARN { color:#d29922; } .lv-ERROR, .lv-FATAL { color:#f85149; } .lv-DEBUG, .lv-TRACE { color:#8b93a1; }
+  canvas.mcv { display:block; image-rendering:pixelated; max-width:100%; margin-top:8px; border:1px solid var(--bd); }
+  /* jugadores */
+  .grid { display:grid; gap:3px; margin:6px 0 12px; max-width:640px; }
+  .cell { aspect-ratio:1/1; min-height:44px; border:1px solid var(--bd); background:#0f1114; position:relative; overflow:hidden; display:flex; align-items:center; justify-content:center; text-align:center; padding:2px; }
+  .cell img { width:72%; height:72%; image-rendering:pixelated; object-fit:cover; object-position:top; }
+  .cell .t { font-size:10px; line-height:1.1; word-break:break-word; }
+  .cell b { position:absolute; right:3px; bottom:1px; font-size:13px; color:#fff; text-shadow:1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000; }
+  .split { display:flex; gap:14px; } .split > .l { width:300px; flex-shrink:0; } .split > .rr { flex:1; min-width:0; }
+  @media (max-width:800px) { html, body { height:auto; } main, .split { flex-direction:column; } #tab { overflow:visible; } #tab > #log, .split > .rr > #lg, .split > .rr > #crash { flex:none; height:60vh !important; } .split > .l, .split > .rr { overflow:visible; } aside, .split > .l { width:auto; } aside { border-right:0; border-bottom:1px solid var(--bd); } .prow { flex-direction:column; gap:4px; } }
+</style>
+</head>
+<body>
+<header>
+  <b class="brand"><svg class="logo" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true"><rect width="8" height="8" fill="#4fa23c"/><rect x="0" y="0" width="1" height="1" fill="#6ec65a"/><rect x="4" y="0" width="1" height="1" fill="#6ec65a"/><rect x="7" y="1" width="1" height="1" fill="#6ec65a"/><rect x="0" y="4" width="1" height="1" fill="#6ec65a"/><rect x="7" y="5" width="1" height="1" fill="#6ec65a"/><rect x="0" y="7" width="1" height="1" fill="#6ec65a"/><rect x="7" y="7" width="1" height="1" fill="#6ec65a"/><rect x="2" y="0" width="1" height="1" fill="#357a2a"/><rect x="6" y="0" width="1" height="1" fill="#357a2a"/><rect x="0" y="1" width="1" height="1" fill="#357a2a"/><rect x="4" y="1" width="1" height="1" fill="#357a2a"/><rect x="7" y="3" width="1" height="1" fill="#357a2a"/><rect x="1" y="5" width="1" height="1" fill="#357a2a"/><rect x="0" y="6" width="1" height="1" fill="#357a2a"/><rect x="6" y="7" width="1" height="1" fill="#357a2a"/><rect x="1" y="2" width="1" height="1" fill="#101410"/><rect x="2" y="2" width="1" height="1" fill="#101410"/><rect x="1" y="3" width="1" height="1" fill="#101410"/><rect x="2" y="3" width="1" height="1" fill="#101410"/><rect x="5" y="2" width="1" height="1" fill="#101410"/><rect x="6" y="2" width="1" height="1" fill="#101410"/><rect x="5" y="3" width="1" height="1" fill="#101410"/><rect x="6" y="3" width="1" height="1" fill="#101410"/><rect x="3" y="4" width="1" height="1" fill="#101410"/><rect x="4" y="4" width="1" height="1" fill="#101410"/><rect x="2" y="5" width="1" height="1" fill="#101410"/><rect x="3" y="5" width="1" height="1" fill="#101410"/><rect x="4" y="5" width="1" height="1" fill="#101410"/><rect x="5" y="5" width="1" height="1" fill="#101410"/><rect x="2" y="6" width="1" height="1" fill="#101410"/><rect x="3" y="6" width="1" height="1" fill="#101410"/><rect x="4" y="6" width="1" height="1" fill="#101410"/><rect x="5" y="6" width="1" height="1" fill="#101410"/><rect x="2" y="7" width="1" height="1" fill="#101410"/><rect x="5" y="7" width="1" height="1" fill="#101410"/></svg>MC Panel</b>
+  <span>CPU <i id="s-cpu">-</i></span><span>RAM <i id="s-ram">-</i></span><span>Swap <i id="s-swap">-</i></span>
+  <span>Disco <i id="s-disk">-</i></span><span>Temp <i id="s-temp">-</i></span><span>Load <i id="s-load">-</i></span><span>Uptime <i id="s-up">-</i></span>
+</header>
+<main>
+  <aside><div id="servers"></div></aside>
+  <section id="main"><p class="mut">Elige un servidor.</p></section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

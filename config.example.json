@@ -1,0 +1,21 @@
+{
+  "root": "/srv/minecraft",
+  "unit_template": "{name}.service",
+  "units": {},
+  "host": "0.0.0.0",
+  "port": 8080,
+  "allowed_networks": [
+    "192.168.0.0/16",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "100.64.0.0/10"
+  ],
+  "max_upload_mb": 1024,
+  "say_tag": "[server]",
+  "assets_jars": [],
+  "fake_defaults": {
+    "motd": "§c§lServidor cerrado\n§7Contacta con el administrador para que lo abra",
+    "kick": "§cServidor cerrado.\n§7Contacta con el administrador para que lo abra.",
+    "status": "§cOffline"
+  }
+}

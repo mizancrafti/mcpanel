@@ -1,0 +1,5 @@
+# los scripts de shell/Python deben conservar finales de línea LF aunque se clone desde Windows
+* text=auto
+*.sh text eol=lf
+scripts/mc-rcon text eol=lf
+install.sh text eol=lf

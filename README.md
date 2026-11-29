@@ -1,0 +1,128 @@
+# MC Panel
+
+Panel web ligero para gestionar servidores de Minecraft en un Linux con **systemd**. Un solo proceso de Python, sin base de datos y sin framework de frontend.
+
+> Sin login: está pensado para usarse en tu LAN o por una VPN (Tailscale, WireGuard). Mira [Seguridad](#seguridad).
+
+> **Hecho con IA:** este proyecto se ha desarrollado con ayuda de inteligencia artificial (Claude, de Anthropic), bajo la dirección y las pruebas de su autor. Revisa el código antes de usarlo en un servidor importante.
+
+## Qué hace
+
+- **Control** de cada servidor (encender, reiniciar, apagar) usando su servicio de systemd, con CPU/RAM del proceso y métricas del equipo.
+- **Consola** con logs en vivo y envío de comandos por RCON. El `say` se envía como `[server]` en vez de `[Rcon]`.
+- **Logs** (también los `.gz` antiguos) con búsqueda y filtro por nivel, y **crash reports**.
+- **Archivos** del servidor: navegar, editar, descargar, subir (con progreso y arrastrar y soltar) y borrar, siempre dentro de la carpeta del servidor.
+- **Propiedades** (`server.properties`) con formulario generado a partir del propio archivo, y un editor de **MOTD** que dibuja la lista de servidores con la fuente real de Minecraft y permite centrar el texto.
+- **Mods / Config**: detecta los mods (Fabric, Quilt, NeoForge, Forge) y les asocia sus configs, tanto `config/archivo` como `config/<mod>/…` y `<mundo>/serverconfig`. Los `.json`, `.jsonc`, `.json5`, `.toml` y `.properties` se editan como formulario, con los comentarios del archivo como descripción de cada ajuste; al guardar solo se tocan los valores cambiados.
+- **Jugadores**: inventario, armadura y ender chest (solo lectura) leyendo `playerdata`.
+- **Servidor «cerrado»**: cuando un servidor está apagado, el panel responde en su puerto con un MOTD y un mensaje de expulsión propios (`Offline`, icono rojo en la lista de servidores). Se libera solo al encender el servidor real.
+
+## Requisitos
+
+- Linux con **systemd** (probado en Arch; debería valer en Debian/Ubuntu/Fedora).
+- Python 3.8 o superior con `venv`, `curl`, `sudo` y (recomendado) `ss` (paquete `iproute2`).
+- Cada servidor es una carpeta dentro de una carpeta común (por defecto `/srv/minecraft/<servidor>`) y se ejecuta como un servicio de systemd (`<servidor>.service`).
+- RCON activado en el servidor (el panel lo activa con un botón).
+
+No hace falta instalar `mcrcon`: el repositorio incluye su propio cliente RCON (`scripts/mc-rcon`).
+
+## Instalación
+
+```bash
+git clone https://github.com/TU_USUARIO/mcpanel.git
+cd mcpanel
+sudo ./install.sh --user minecraft --root /srv/minecraft
+```
+
+`--user` es el usuario con el que corren tus servidores. Si no indicas `--servers`, detecta las carpetas de `--root` que parecen un servidor. Para ver todas las opciones: `./install.sh --help`.
+
+El instalador:
+
+1. copia el panel a `/opt/mcpanel` y crea su entorno de Python;
+2. crea `config.json` (si no existe) y el servicio `mcpanel.service`;
+3. permite a ese usuario ejecutar **solo** `start`, `stop` y `restart` de tus servicios (`/etc/sudoers.d/mcpanel`, validado con `visudo`);
+4. añade a cada servicio un pre-arranque que libera el puerto del cartel de «cerrado».
+
+No modifica tus servicios en nada más. Para **actualizar**, haz `git pull` y vuelve a ejecutar `install.sh`: no pisa `config.json` ni `data/`.
+
+### Pasos manuales
+
+1. **Cuenta atrás al apagar** (opcional). En la unidad de cada servidor:
+
+   ```ini
+   [Service]
+   ExecStop=/usr/local/bin/mc-stop.sh survival Survival
+   TimeoutStopSec=180
+   ```
+
+   Avisa en el chat a los 30, 10 y 5 segundos, ejecuta `save-all` y `stop`, y espera a que el proceso termine. Los textos se cambian con `Environment=MC_MSG_30=...` (también `MC_MSG_10`, `MC_MSG_5`, `MC_MSG_CLOSE`).
+   Comprueba la conexión RCON sin parar nada: `sudo -u minecraft /usr/local/bin/mc-stop.sh --test survival Survival`.
+2. **RCON**: en el panel, pestaña *Propiedades* → **Activar RCON** → Guardar y reiniciar el servidor.
+3. Si un servicio no se llama `<carpeta>.service`, indícalo en `units` (ver abajo) y añádelo al sudoers.
+
+### Instalación manual (sin `install.sh`)
+
+```bash
+python3 -m venv venv && venv/bin/pip install -r requirements.txt
+cp config.example.json config.json      # edita "root" y lo que quieras
+MCPANEL_CONFIG=config.json venv/bin/python app.py
+```
+
+Para encender y apagar desde el panel hace falta además el sudoers; mira lo que genera `install.sh`.
+
+## Configuración (`config.json`)
+
+| Clave | Para qué sirve | Por defecto |
+|---|---|---|
+| `root` | Carpeta que contiene las carpetas de los servidores | `/srv/minecraft` |
+| `unit_template` | Nombre del servicio de systemd a partir de la carpeta | `{name}.service` |
+| `units` | Excepciones, p. ej. `{"mundo1": "survival.service"}` | `{}` |
+| `host`, `port` | Dónde escucha. Siempre escucha también en `127.0.0.1` | `0.0.0.0`, `8080` |
+| `allowed_networks` | Redes que pueden usar el panel (lista vacía = cualquiera) | redes privadas + Tailscale |
+| `max_upload_mb` | Tamaño máximo de una subida | `1024` |
+| `say_tag` | Prefijo de los `say` de la consola (vacío = `say` normal) | `[server]` |
+| `assets_jars` | Jars extra con texturas y fuentes, p. ej. el jar del cliente de Minecraft | `[]` |
+| `fake_defaults` | Textos por defecto del cartel (`motd`, `kick`, `status`) | genéricos |
+
+Variable de entorno `MCPANEL_CONFIG`: ruta alternativa al archivo de configuración.
+
+## Seguridad
+
+- **No hay autenticación.** Quien llegue al puerto puede ejecutar comandos en tus servidores y editar o borrar sus archivos. Por eso `allowed_networks` limita por defecto a redes privadas y Tailscale: no lo abras a internet.
+- Las operaciones de archivos quedan limitadas a la carpeta de cada servidor.
+- El panel solo puede controlar los servicios que `install.sh` pone en el sudoers.
+- La contraseña de RCON se lee del `server.properties`; no la guardes en la unidad de systemd. RCON escucha en todas las interfaces por defecto: bloquea su puerto en el cortafuegos si no lo necesitas fuera.
+- Si lo necesitas en internet, ponlo detrás de un proxy inverso con autenticación (o de una VPN).
+
+## Problemas frecuentes
+
+| Síntoma | Qué mirar |
+|---|---|
+| El servidor no arranca por «puerto en uso» | `journalctl -u <servicio>`: el pre-arranque dice quién lo ocupa. La pestaña *Servidor cerrado* tiene un diagnóstico |
+| Los botones no hacen nada | `sudo -l -U <usuario>` y `journalctl -u mcpanel -f` |
+| La consola dice «RCON desactivado» | Pestaña *Propiedades* → *Activar RCON*, guardar y reiniciar |
+| No avisa al apagar | `sudo -u <usuario> mc-stop.sh --test <carpeta> <Nombre>` |
+| Una carpeta aparece como servidor sin serlo | Solo cuentan las que tienen `server.properties`, `eula.txt`, `run.sh`, `libraries` o `world` |
+
+## Estructura
+
+```
+app.py              backend (Flask + waitress)
+static/             interfaz (HTML + JavaScript sin dependencias)
+scripts/            mc-rcon (cliente RCON), mc-stop.sh (cuenta atrás), mc-prestart.sh (libera el puerto)
+deploy/             plantilla del servicio de systemd
+install.sh          instalador
+config.example.json configuración de ejemplo
+```
+
+## Aviso legal
+
+Proyecto no oficial, no afiliado a Mojang ni a Microsoft. «Minecraft» es marca de Mojang AB. Las texturas de los items y las fuentes que se usan en las vistas previas **no se incluyen** en este repositorio: se descargan en tu equipo la primera vez que se necesitan (del repositorio público `InventivetalentDev/minecraft-assets`, o de un jar de tu propio juego si lo indicas en `assets_jars`) y se guardan en `data/`.
+
+## Cómo se ha hecho
+
+El código se ha escrito de forma iterativa conversando con un asistente de IA (Claude, de Anthropic): el autor define qué quiere, prueba los resultados en su propio servidor y pide los cambios. No es un producto profesional ni ha pasado una auditoría de seguridad.
+
+## Licencia
+
+MIT. Mira [LICENSE](LICENSE).

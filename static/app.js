@@ -1,0 +1,647 @@
+const $ = s => document.querySelector(s);
+// Toda la fila de una lista/tabla es clicable: un clic fuera de los enlaces/botones dispara el primer enlace con acción de esa fila.
+document.addEventListener('click', e => {
+  if (e.target.closest('a, button, input, select, textarea, summary, label')) return;
+  const row = e.target.closest('table tr, .split > .l > div, .split > .l details > div > div');
+  const a = row && row.querySelector('a[onclick]');
+  if (a) a.click();
+});
+window.addEventListener('unhandledrejection', e => alert('Error: ' + ((e.reason && e.reason.message) || e.reason)));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const J = {'Content-Type': 'application/json'};
+let logTimer = null, cur = null, tab = 'console', es = null, path = '', ed = null, cfgPath = null;
+const JSONX = ['json', 'json5', 'jsonc'];
+const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', fake:'Servidor cerrado'};
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  const data = (r.headers.get('content-type') || '').includes('json') ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.error) || data || r.status);
+  return data;
+}
+const gb = b => (b / 1073741824).toFixed(1) + ' GB';
+const mb = b => Math.round(b / 1048576) + ' MB';
+const dur = s => s >= 86400 ? Math.floor(s/86400)+'d '+Math.floor(s%86400/3600)+'h' : s >= 3600 ? Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m' : Math.floor(s/60)+'m';
+const size = b => b > 1048576 ? (b/1048576).toFixed(1)+' MB' : b > 1024 ? Math.round(b/1024)+' KB' : b+' B';
+const put = (p, content) => api(`/api/servers/${cur}/fs/file`, {method:'PUT', headers:J, body:JSON.stringify({path:p, content})});
+const getf = p => api(`/api/servers/${cur}/fs/file?path=${encodeURIComponent(p)}`);
+
+// ================================================================ cabecera + lista
+async function refresh() {
+  try {
+    const s = await api('/api/system');
+    $('#s-cpu').textContent = s.cpu + '%';
+    $('#s-ram').textContent = gb(s.ram_used) + ' / ' + gb(s.ram_total) + ' (libre ' + gb(s.ram_avail) + ')';
+    $('#s-swap').textContent = gb(s.swap_used) + ' / ' + gb(s.swap_total);
+    $('#s-disk').textContent = gb(s.disk_used) + ' / ' + gb(s.disk_total);
+    $('#s-temp').textContent = s.temp ? Math.round(s.temp) + '°C' : 'n/d';
+    $('#s-load').textContent = s.load.map(x => x.toFixed(2)).join(' ');
+    $('#s-up').textContent = dur(s.uptime);
+    const list = await api('/api/servers');
+    $('#servers').innerHTML = list.map(v => `
+      <div class="srv ${v.name === cur ? 'sel' : ''}" data-n="${esc(v.name)}" onclick="pick(this.dataset.n)">
+        <span class="dot ${v.state}"></span><b>${esc(v.name)}</b>
+        <small>${v.state}${v.fake ? ' · cartel «cerrado» activo' : ''}${v.stats ? ' · ' + mb(v.stats.rss) + ' · CPU ' + v.stats.cpu + '% · ' + dur(v.stats.uptime) : ''}</small>
+      </div>`).join('');
+  } catch (e) { console.error(e); }
+}
+setInterval(refresh, 3000); refresh();
+
+function pick(n) { cur = n; tab = 'console'; path = ''; render(); refresh(); }
+function setTab(t) { tab = t; render(); }
+
+function render() {
+  if (es) { es.close(); es = null; }
+  if (logTimer) { clearInterval(logTimer); logTimer = null; }
+  ed = null;
+  $('#main').innerHTML = `
+    <div class="bar"><b style="font-size:16px">${esc(cur)}</b>
+      <button class="b-start" onclick="ctl('start')">▶ Encender</button><button class="b-restart" onclick="ctl('restart')">⟳ Reiniciar</button><button class="b-stop" onclick="ctl('stop')">■ Apagar</button>
+      <span class="mut" id="info"></span></div>
+    <div class="bar tabs">${Object.entries(TABS).map(([k, v]) => `<button class="${k===tab?'on':''}" onclick="setTab('${k}')">${v}</button>`).join('')}</div>
+    <div id="tab"></div>`;
+  api(`/api/servers/${cur}/info`).then(i => $('#info').textContent = `puerto ${i.port || '?'} · ${i.players || 'sin RCON / apagado'}`).catch(e => $('#info').textContent = e.message);
+  ({console:tabConsole, logs:tabLogs, crashes:tabCrashes, files:tabFiles, props:tabProps, mods:tabMods, players:tabPlayers, fake:tabFake})[tab]()
+    .catch?.(e => $('#tab').innerHTML = `<p class="err">${esc(e.message)}</p>`);
+}
+async function ctl(a) {
+  if (a !== 'start' && !confirm(`¿${a} ${cur}?`)) return;
+  await api(`/api/servers/${cur}/${a}`, {method:'POST'}); setTimeout(refresh, 800);
+}
+
+// ================================================================ fuente de Minecraft (bitmaps de vanilla) en canvas
+// Los glifos y sus anchos salen de los mismos PNG que usa el juego, así que el tamaño y el centrado son exactos.
+const mcAsset = p => `/api/mcasset/${p}`;
+let FONT = null, fontP = null;
+const loadImg = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('no se pudo cargar ' + src)); i.src = src; });
+function mcFontLoad() {
+  return fontP ||= (async () => {
+    const [def, spc] = await Promise.all([api(mcAsset('font/include/default.json')), api(mcAsset('font/include/space.json'))]);
+    const glyphs = new Map(), pages = [], sprites = {};
+    (spc.providers || []).forEach(p => p.type === 'space' && Object.entries(p.advances).forEach(([c, a]) => glyphs.set(c, {adv: a, blank: true})));
+    for (const p of def.providers.filter(p => p.type === 'bitmap')) {
+      const img = await loadImg(mcAsset('textures/font/' + p.file.split('/').pop()));
+      const rows = p.chars.map(r => Array.from(r)), cw = img.width / rows[0].length, ch = img.height / rows.length, scale = (p.height || 8) / ch;
+      const cx = document.createElement('canvas'); cx.width = img.width; cx.height = img.height;
+      const g2 = cx.getContext('2d'); g2.drawImage(img, 0, 0); const px = g2.getImageData(0, 0, img.width, img.height).data;
+      const page = {id: pages.length, img}; pages.push(page);
+      rows.forEach((row, ry) => row.forEach((c, rx) => {
+        if (c === '\u0000' || glyphs.has(c)) return;
+        let wd = 0;
+        for (let x = cw - 1; x >= 0 && !wd; x--) for (let y = 0; y < ch; y++) if (px[((ry * ch + y) * img.width + rx * cw + x) * 4 + 3] > 0) { wd = x + 1; break; }
+        glyphs.set(c, {page: page.id, sx: rx * cw, sy: ry * ch, sw: cw, sh: ch, scale, ascent: p.ascent, adv: Math.floor(0.5 + wd * scale) + 1});
+      }));
+    }
+    for (const [k, u] of [['incompatible', 'textures/gui/sprites/server_list/incompatible.png'], ['ping', 'textures/gui/sprites/server_list/ping_5.png'], ['unknown', 'textures/misc/unknown_server.png']])
+      sprites[k] = await loadImg(mcAsset(u)).catch(() => null);
+    return FONT = {glyphs, pages, sprites};
+  })().catch(e => { fontP = null; throw e; });
+}
+const gl = ch => FONT.glyphs.get(ch) || FONT.glyphs.get('?');
+function mcParse(s, def) {
+  const out = [], chars = Array.from(s); let st = {c: def};
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i] === '§' && i + 1 < chars.length) {
+      const k = chars[++i].toLowerCase();
+      if (MC[k]) st = {c: MC[k]}; else if (k === 'r') st = {c: def}; else if ('lonmk'.includes(k)) st = {...st, [k]: true};
+      continue;
+    }
+    out.push({ch: chars[i], ...st});
+  }
+  return out;
+}
+const mcWidth = segs => segs.reduce((w, s) => w + gl(s.ch).adv + (s.l ? 1 : 0), 0);
+const tints = new Map();
+function tinted(page, color) {
+  const k = page.id + color; let c = tints.get(k);
+  if (!c) {
+    c = document.createElement('canvas'); c.width = page.img.width; c.height = page.img.height;
+    const x = c.getContext('2d'); x.drawImage(page.img, 0, 0); x.globalCompositeOperation = 'source-in'; x.fillStyle = color; x.fillRect(0, 0, c.width, c.height); tints.set(k, c);
+  }
+  return c;
+}
+const shade = h => '#' + [1, 3, 5].map(i => Math.floor(parseInt(h.substr(i, 2), 16) / 4).toString(16).padStart(2, '0')).join('');
+function mcDraw(ctx, S, segs, x, y) { // x, y en píxeles reales; S = escala de GUI
+  for (const pass of [0, 1]) { // 0 = sombra, 1 = texto
+    let cx = x;
+    for (const s of segs) {
+      const g = gl(s.ch), adv = g.adv + (s.l ? 1 : 0), col = pass ? s.c : shade(s.c), off = pass ? 0 : S;
+      if (s.k) { ctx.fillStyle = col; ctx.globalAlpha = .6; ctx.fillRect(cx + off, y + off + S, Math.max(1, g.adv - 1) * S, 6 * S); ctx.globalAlpha = 1; }
+      else if (!g.blank) {
+        const img = tinted(FONT.pages[g.page], col), dw = g.sw * g.scale * S, dh = g.sh * g.scale * S, gx = cx + off, gy = y + off + (7 - g.ascent) * S;
+        const one = ox => {
+          if (s.o) { ctx.save(); ctx.translate(ox, gy + 7 * S); ctx.transform(1, 0, -0.2, 1, 0, 0); ctx.drawImage(img, g.sx, g.sy, g.sw, g.sh, 0, -7 * S, dw, dh); ctx.restore(); }
+          else ctx.drawImage(img, g.sx, g.sy, g.sw, g.sh, ox, gy, dw, dh);
+        };
+        one(gx); if (s.l) one(gx + S);
+      }
+      ctx.fillStyle = col;
+      if (s.n) ctx.fillRect(cx + off, y + off + 8 * S, adv * S, S);
+      if (s.m) ctx.fillRect(cx + off, y + off + 4 * S, adv * S, S);
+      cx += adv * S;
+    }
+  }
+}
+function drawEntry(cv, S, o) { // fila de la lista de servidores de Minecraft (305 x 36 px de GUI)
+  cv.width = 305 * S; cv.height = 36 * S;
+  const c = cv.getContext('2d'); c.imageSmoothingEnabled = false;
+  c.fillStyle = '#151515'; c.fillRect(0, 0, cv.width, cv.height);
+  const ic = o.icon || FONT.sprites.unknown;
+  if (ic) c.drawImage(ic, 0, 0, 32 * S, 32 * S); else { c.fillStyle = '#3a3a3a'; c.fillRect(0, 0, 32 * S, 32 * S); }
+  mcDraw(c, S, mcParse(o.name || '', '#FFFFFF'), 35 * S, S);
+  c.save(); c.beginPath(); c.rect(35 * S, 10 * S, 271 * S, 26 * S); c.clip();
+  o.lines.slice(0, 2).forEach((l, i) => mcDraw(c, S, mcParse(l, '#808080'), 35 * S, (12 + 9 * i) * S)); c.restore();
+  const st = mcParse(o.status || '', '#808080'); mcDraw(c, S, st, (305 - 15 - 5 - mcWidth(st)) * S, S);
+  const sp = o.offline ? FONT.sprites.incompatible : FONT.sprites.ping;
+  if (sp) c.drawImage(sp, (305 - 15) * S, 0, 10 * S, 8 * S);
+}
+function drawScreen(cv, S, lines) { // texto centrado, como el mensaje de desconexión
+  cv.width = 305 * S; cv.height = (lines.length * 9 + 10) * S;
+  const c = cv.getContext('2d'); c.imageSmoothingEnabled = false; c.fillStyle = '#151515'; c.fillRect(0, 0, cv.width, cv.height);
+  lines.forEach((l, i) => { const sg = mcParse(l, '#FFFFFF'); mcDraw(c, S, sg, ((305 - mcWidth(sg)) / 2) * S, (5 + 9 * i) * S); });
+}
+
+// ================================================================ MOTD (códigos §)
+const MC = {'0':'#000000','1':'#0000AA','2':'#00AA00','3':'#00AAAA','4':'#AA0000','5':'#AA00AA','6':'#FFAA00','7':'#AAAAAA','8':'#555555','9':'#5555FF',a:'#55FF55',b:'#55FFFF',c:'#FF5555',d:'#FF55FF',e:'#FFFF55',f:'#FFFFFF'};
+function mcHtml(s) { // vista aproximada de reserva (si no carga la fuente)
+  let st = {c: '#FFFFFF'}, out = '', buf = '';
+  const flush = () => { if (buf) { out += `<span style="color:${st.c};${st.l?'font-weight:700;':''}${st.o?'font-style:italic;':''}${st.n||st.m?'text-decoration:'+(st.n?'underline ':'')+(st.m?'line-through':'')+';':''}${st.k?'opacity:.5;':''}">${esc(buf)}</span>`; buf = ''; } };
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '§' && i + 1 < s.length) {
+      const c = s[++i].toLowerCase(); flush();
+      if (MC[c]) st = {c:MC[c]}; else if (c === 'r') st = {c:'#FFFFFF'}; else if ('lonmk'.includes(c)) st[c] = true;
+    } else buf += s[i];
+  }
+  flush(); return out;
+}
+// opt: {status: () => texto de la derecha, offline: bool, icon: url, mode: 'screen' (sin alineación ni lista)}
+function motdEditor(el, value, opt = {}) {
+  const screen = opt.mode === 'screen';
+  const pal = Object.entries(MC).map(([k, c]) => `<button data-c="${k}" style="background:${c};color:${['0','1','4','5','8','9'].includes(k)?'#fff':'#000'}" title="§${k}">${k}</button>`).join('')
+    + [['l','B'],['o','I'],['n','U'],['m','S'],['k','?'],['r','reset']].map(([k, t]) => `<button class="f" data-c="${k}" title="§${k}">${t}</button>`).join('');
+  const al = screen ? '' : '<span class="al"><button data-a="l" title="Izquierda">◀</button><button data-a="c" title="Centrar">■</button><button data-a="r" title="Derecha">▶</button></span>';
+  el.innerHTML = `<div class="pal">${pal}</div>
+    <div class="mrow"><input type="text" class="motd-in" placeholder="línea 1">${al}<span class="mw"></span></div>
+    <div class="mrow"><input type="text" class="motd-in" placeholder="línea 2">${al}<span class="mw"></span></div>
+    <div class="bar" style="margin-top:6px"><label class="mut">Escala GUI <select class="msc"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+      ${screen ? '' : '<label class="mut">Nombre en la lista (solo vista previa) <input type="text" class="mnm" value="Minecraft Server"></label>'}</div>
+    <canvas class="mcv"></canvas><div class="motd-pv" style="display:none"></div><div class="mut mnote" style="font-size:11px;margin-top:4px">Pulsa un color/formato para insertar su código § donde esté el cursor.</div>`;
+  const ins = el.querySelectorAll('input.motd-in'), ws = el.querySelectorAll('.mw'), cv = el.querySelector('canvas'), pv = el.querySelector('.motd-pv'),
+        sc = el.querySelector('.msc'), nm = el.querySelector('.mnm'), note = el.querySelector('.mnote');
+  let last = ins[0], iconImg = null;
+  const get = () => ins[1].value ? ins[0].value + '\n' + ins[1].value : ins[0].value;
+  async function redraw() {
+    try { await mcFontLoad(); }
+    catch (e) { cv.style.display = 'none'; pv.style.display = ''; pv.innerHTML = mcHtml(get()); note.textContent = 'No he podido cargar la fuente de Minecraft (' + e.message + '); vista aproximada.'; return; }
+    cv.style.display = ''; pv.style.display = 'none';
+    const S = +sc.value, lines = [ins[0].value, ins[1].value];
+    if (screen) drawScreen(cv, S, lines.filter((l, i) => l || i === 0));
+    else {
+      drawEntry(cv, S, {name: nm.value, lines, status: opt.status ? opt.status() : '§70§8/§720', offline: opt.offline, icon: iconImg});
+      lines.forEach((l, i) => { const w = mcWidth(mcParse(l, '#808080')); ws[i].textContent = w + '/271 px'; ws[i].style.color = w > 271 ? 'var(--bad)' : ''; });
+    }
+  }
+  const set = v => { const l = (v || '').split('\n'); ins[0].value = l[0] || ''; ins[1].value = l[1] || ''; redraw(); };
+  ins.forEach(i => { i.onfocus = () => last = i; i.oninput = redraw; });
+  sc.onchange = redraw; if (nm) nm.oninput = redraw;
+  el.querySelectorAll('.pal button').forEach(b => b.onclick = () => {
+    const p = last.selectionStart ?? last.value.length;
+    last.value = last.value.slice(0, p) + '§' + b.dataset.c + last.value.slice(p); last.focus(); last.setSelectionRange(p + 2, p + 2); redraw();
+  });
+  el.querySelectorAll('.mrow').forEach((row, i) => row.querySelectorAll('.al button').forEach(b => b.onclick = async () => {
+    await mcFontLoad(); // el centrado usa el ancho real de cada carácter (los espacios miden 4 px)
+    let l = ins[i].value.replace(/^ +/, '');
+    if (b.dataset.a !== 'l') { const w = mcWidth(mcParse(l, '#808080')), pad = b.dataset.a === 'c' ? (271 - w) / 2 : 271 - w; l = ' '.repeat(Math.max(0, Math.round(pad / 4))) + l; }
+    ins[i].value = l; redraw();
+  }));
+  if (opt.icon) loadImg(opt.icon).then(i => { iconImg = i; redraw(); }).catch(() => {});
+  set(value); return {get, set, redraw};
+}
+const decProps = r => r.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\n/g, '\n');
+const encProps = s => [...s].map(c => c === '\n' ? '\\n' : (c.charCodeAt(0) > 126 || c.charCodeAt(0) < 32) ? '\\u' + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') : c).join('');
+
+// ================================================================ formulario .properties (procedural)
+const PM = {
+  difficulty: {e:['peaceful','easy','normal','hard'], d:'Dificultad'},
+  gamemode: {e:['survival','creative','adventure','spectator'], d:'Modo de juego por defecto'},
+  'region-file-compression': {e:['deflate','lz4','none']},
+  'op-permission-level': {e:['1','2','3','4']}, 'function-permission-level': {e:['1','2','3','4']},
+  'max-players': {d:'Máximo de jugadores'}, 'view-distance': {d:'Distancia de renderizado (chunks). Menos = menos RAM/CPU'},
+  'simulation-distance': {d:'Distancia de simulación (chunks)'}, 'server-port': {d:'Puerto del servidor (debe coincidir con el túnel)'},
+  'online-mode': {d:'Verificar cuentas premium'}, 'white-list': {d:'Activar whitelist'}, 'enforce-whitelist': {d:'Expulsar a los que no están en la whitelist'},
+  pvp: {d:'Permitir PvP'}, 'level-name': {d:'Nombre de la carpeta del mundo'}, 'level-seed': {d:'Semilla'},
+  'enable-rcon': {d:'Necesario para la consola del panel'}, 'rcon.port': {d:'Puerto RCON (solo local; uno distinto por servidor)'},
+  'rcon.password': {d:'Contraseña RCON (la lee el panel de aquí)'}, 'spawn-protection': {d:'Radio de protección del spawn'},
+  'allow-flight': {d:'Permitir volar (necesario con algunos mods)'}, 'enable-command-block': {d:'Activar bloques de comandos'},
+};
+function propsForm(el, text, opt = {}) {
+  const lines = text.split('\n'), ents = [], fields = {};
+  let hint = [];
+  lines.forEach((l, i) => {
+    if (/^\s*[#!]/.test(l)) { hint.push(l.replace(/^\s*[#!]\s?/, '')); return; }
+    const m = l.match(/^\s*([^=:\s]+)\s*[=:]\s*(.*)$/);
+    if (m) ents.push({i, key:m[1], raw:m[2], hint:hint.join('\n')});
+    hint = [];
+  });
+  el.innerHTML = `<input type="text" class="flt" placeholder="filtrar ajustes..." style="margin-bottom:8px;width:260px"><div></div>`;
+  const list = el.lastElementChild; list.className = 'pf';
+  const stripe = () => [...list.querySelectorAll('.prow')].filter(r => r.style.display !== 'none').forEach((r, i) => r.classList.toggle('alt', i % 2 === 1));
+  el.querySelector('.flt').oninput = e => { list.querySelectorAll('.prow').forEach(r => r.style.display = r.dataset.k.includes(e.target.value.toLowerCase()) ? '' : 'none'); stripe(); };
+  ents.forEach(e => {
+    const row = document.createElement('div'); row.className = 'prow'; row.dataset.k = e.key.toLowerCase();
+    const m = PM[e.key] || {}, h = m.d || (opt.hints !== false ? e.hint : '');
+    row.innerHTML = `<label>${esc(e.key)}<small>${esc(h)}</small></label><div class="f"></div>`;
+    const f = row.querySelector('.f'); let get, set;
+    if (e.key === 'motd' && opt.motd) {
+      const box = document.createElement('div'); f.append(box);
+      const me = motdEditor(box, decProps(e.raw), {status: () => '§70§8/§7' + (fields['max-players'] ? fields['max-players'].get() : '20'), icon: `/api/servers/${encodeURIComponent(cur)}/fs/download?path=server-icon.png`}); get = () => encProps(me.get()); set = v => me.set(decProps(v));
+    } else if (e.raw === 'true' || e.raw === 'false') {
+      const c = document.createElement('input'); c.type = 'checkbox'; c.checked = e.raw === 'true'; f.append(c);
+      get = () => c.checked ? 'true' : 'false'; set = v => c.checked = v === 'true';
+    } else if (m.e) {
+      const s = document.createElement('select'); (m.e.includes(e.raw) ? m.e : [e.raw, ...m.e]).forEach(o => s.add(new Option(o, o)));
+      s.value = e.raw; f.append(s); get = () => s.value; set = v => s.value = v;
+    } else {
+      const i = document.createElement('input'); i.type = /^-?\d+$/.test(e.raw) ? 'number' : 'text'; i.value = e.raw; f.append(i);
+      get = () => i.value; set = v => i.value = v;
+    }
+    fields[e.key] = {get, set}; list.append(row);
+  });
+  stripe();
+  return {
+    get: k => fields[k]?.get(), set: (k, v) => fields[k]?.set(v),
+    getText() { const out = lines.slice(); ents.forEach(e => { const v = fields[e.key].get(); if (v !== e.raw) out[e.i] = `${e.key}=${v}`; }); return out.join('\n'); },
+  };
+}
+
+// ================================================================ JSON con comentarios (JSONC / JSON5)
+// Parser tolerante que recuerda la posición de cada valor y los comentarios que lo acompañan,
+// para editar solo los valores cambiados y dejar el resto del archivo (comentarios incluidos) intacto.
+function parseJsonc(src) {
+  let i = 0, lastEnd = -1, pend = [], trail = null;
+  const err = m => { throw new Error(m + ' (posición ' + i + ')'); };
+  function ws() {
+    while (i < src.length) {
+      const c = src[i], start = i; let text;
+      if (/\s/.test(c)) { i++; continue; }
+      if (src.startsWith('//', i) || c === '#') { let e = src.indexOf('\n', i); if (e < 0) e = src.length; text = src.slice(i + (c === '#' ? 1 : 2), e); i = e; }
+      else if (src.startsWith('/*', i)) { const e = src.indexOf('*/', i + 2); if (e < 0) err('comentario sin cerrar'); text = src.slice(i + 2, e).split('\n').map(l => l.replace(/^\s*\*?\s?/, '')).join(' '); i = e + 2; }
+      else break;
+      text = text.trim(); if (!text) continue;
+      if (trail && !src.slice(lastEnd, start).includes('\n')) trail.comment.push(text); else pend.push(text);
+    }
+  }
+  function str() {
+    const q = src[i], start = i++;
+    while (i < src.length && src[i] !== q) { if (src[i] === '\\') i++; i++; }
+    if (i >= src.length) err('cadena sin cerrar');
+    i++;
+    const inner = src.slice(start + 1, i - 1); let val;
+    try { val = JSON.parse('"' + inner.replace(/\\'/g, "'").replace(/(^|[^\\])"/g, '$1\\"') + '"'); } catch { val = inner; }
+    return {t:'string', start, end:i, val};
+  }
+  function key() {
+    ws(); if (src[i] === '"' || src[i] === "'") return str().val;
+    const m = /^[A-Za-z0-9_$.\-]+/.exec(src.slice(i)); if (!m) err('clave inválida'); i += m[0].length; return m[0];
+  }
+  function value() {
+    ws(); const c = src[i], start = i;
+    if (c === '{') {
+      const n = {t:'object', start, members:[]}; i++;
+      for (;;) {
+        ws(); if (src[i] === '}') { i++; break; } if (i >= src.length) err('falta }');
+        const m = {comment: pend.slice()}; pend = [];
+        m.key = key(); ws(); if (src[i] !== ':') err("se esperaba ':'"); i++;
+        m.node = value(); n.members.push(m); trail = m; lastEnd = i;
+        ws(); if (src[i] === ',') i++;
+      }
+      pend = []; trail = null; n.end = i; return n;
+    }
+    if (c === '[') {
+      const n = {t:'array', start}; i++;
+      for (;;) { trail = null; ws(); if (src[i] === ']') { i++; break; } if (i >= src.length) err('falta ]'); value(); ws(); if (src[i] === ',') i++; }
+      pend = []; trail = null; n.end = i; return n;
+    }
+    if (c === '"' || c === "'") return str();
+    let m = /^[+-]?(0[xX][0-9a-fA-F]+|Infinity|NaN|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)/.exec(src.slice(i));
+    if (m) { i += m[0].length; return {t:'number', start, end:i, val:Number(m[0])}; }
+    m = /^(true|false)\b/.exec(src.slice(i)); if (m) { i += m[0].length; return {t:'bool', start, end:i, val:m[0] === 'true'}; }
+    m = /^null\b/.exec(src.slice(i)); if (m) { i += 4; return {t:'null', start, end:i}; }
+    err('valor inválido');
+  }
+  ws(); const head = pend.slice(); pend = [];
+  const root = value(); ws(); if (i < src.length) err('texto sobrante');
+  return {root, head};
+}
+function jsoncForm(el, src) {
+  const {root, head} = parseJsonc(src);
+  if (root.t !== 'object') throw new Error('la raíz no es un objeto');
+  const changed = new Set(), sub = c => c.length ? `<small>${esc(c.join('\n'))}</small>` : '';
+  function build(box, members, depth) {
+    members.forEach(m => {
+      const n = m.node;
+      if (n.t === 'object') {
+        const d = document.createElement('details'); d.className = 'jn'; d.open = depth < 1;
+        d.innerHTML = `<summary>${esc(m.key)}${sub(m.comment)}</summary>`; build(d, n.members, depth + 1); box.append(d); return;
+      }
+      const row = document.createElement('div'); row.className = 'prow';
+      row.innerHTML = `<label>${esc(m.key)}${sub(m.comment)}</label><div class="f"></div>`; let c;
+      const out = t => { n.out = t; changed.add(n); };
+      if (n.t === 'bool') { c = document.createElement('input'); c.type = 'checkbox'; c.checked = n.val; c.onchange = () => out(c.checked ? 'true' : 'false'); }
+      else if (n.t === 'number') { c = document.createElement('input'); c.type = 'number'; c.step = 'any'; c.value = n.val; c.onchange = () => { if (c.value !== '') out(String(Number(c.value))); }; }
+      else if (n.t === 'string') { c = document.createElement('input'); c.type = 'text'; c.value = n.val; c.onchange = () => out(JSON.stringify(c.value)); }
+      else { // arrays, null...: texto original del valor
+        c = document.createElement('textarea'); c.className = 'mini'; c.value = src.slice(n.start, n.end);
+        c.onchange = () => { try { parseJsonc(c.value); c.classList.remove('bad'); out(c.value); } catch { c.classList.add('bad'); } };
+      }
+      row.lastElementChild.append(c); box.append(row);
+    });
+  }
+  el.innerHTML = head.length ? `<p class="mut">${esc(head.join(' '))}</p>` : '';
+  build(el, root.members, 0);
+  return {getText() { let t = src; [...changed].sort((a, b) => b.start - a.start).forEach(n => t = t.slice(0, n.start) + n.out + t.slice(n.end)); return t; }};
+}
+
+// ================================================================ TOML (configs de NeoForge/Forge)
+// Lector por líneas: tablas [x], claves k = v y comentarios #. Edita solo los valores cambiados, en su sitio.
+const TKV = /^[ \t]*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.\-]+)[ \t]*=[ \t]*/;
+function tomlEnd(src, p) {
+  const c = src[p];
+  if (src.startsWith('"""', p) || src.startsWith("'''", p)) { const e = src.indexOf(src.substr(p, 3), p + 3); return e < 0 ? src.length : e + 3; }
+  if (c === '"' || c === "'") { let i = p + 1; while (i < src.length && src[i] !== c && src[i] !== '\n') { if (c === '"' && src[i] === '\\') i++; i++; } return i + 1; }
+  if (c === '[' || c === '{') {
+    let depth = 0;
+    for (let i = p; i < src.length; i++) {
+      const ch = src[i];
+      if (ch === '"' || ch === "'") { i = tomlEnd(src, i) - 1; continue; }
+      if (ch === '#') { while (i < src.length && src[i] !== '\n') i++; continue; }
+      if (ch === '[' || ch === '{') depth++; else if (ch === ']' || ch === '}') { if (!--depth) return i + 1; }
+    }
+    return src.length;
+  }
+  let i = p; while (i < src.length && src[i] !== '\n' && src[i] !== '#') i++;
+  while (i > p && /\s/.test(src[i - 1])) i--; return i;
+}
+function parseToml(src) {
+  const ents = []; let pend = [], pos = 0;
+  while (pos <= src.length) {
+    let nl = src.indexOf('\n', pos); if (nl < 0) nl = src.length;
+    const line = src.slice(pos, nl), t = line.trim();
+    if (!t) pend = [];
+    else if (t[0] === '#') pend.push(t.replace(/^#+\s?/, ''));
+    else if (t[0] === '[') { ents.push({t:'table', name:t.replace(/^\[+\s*/, '').replace(/\s*\]+.*$/, ''), comment:pend}); pend = []; }
+    else {
+      const m = TKV.exec(line);
+      if (m) {
+        const vs = pos + m[0].length, ve = tomlEnd(src, vs);
+        let le = src.indexOf('\n', ve); if (le < 0) le = src.length;
+        const tm = /^\s*#\s?(.*)$/.exec(src.slice(ve, le)), comment = pend.slice();
+        if (tm && tm[1].trim()) comment.push(tm[1].trim());
+        ents.push({t:'kv', key:m[1].replace(/^["']|["']$/g, ''), start:vs, end:ve, raw:src.slice(vs, ve), comment}); pend = []; nl = le;
+      } else pend = [];
+    }
+    pos = nl + 1;
+  }
+  return ents;
+}
+function tomlForm(el, src) {
+  const ents = parseToml(src), changed = new Set(), sub = c => c.length ? `<small>${esc(c.join('\n'))}</small>` : '';
+  if (!ents.some(e => e.t === 'kv')) throw new Error('no he encontrado ajustes');
+  const openAll = ents.filter(e => e.t === 'table').length <= 8;
+  let box = el; el.innerHTML = '';
+  ents.forEach(e => {
+    if (e.t === 'table') { const d = document.createElement('details'); d.className = 'jn'; d.open = openAll; d.innerHTML = `<summary>${esc(e.name)}${sub(e.comment)}</summary>`; el.append(d); box = d; return; }
+    const row = document.createElement('div'); row.className = 'prow';
+    row.innerHTML = `<label>${esc(e.key)}${sub(e.comment)}</label><div class="f"></div>`; let c, sm;
+    const out = t => { e.out = t; changed.add(e); }, raw = e.raw.trim();
+    if (/^(true|false)$/.test(raw)) { c = document.createElement('input'); c.type = 'checkbox'; c.checked = raw === 'true'; c.onchange = () => out(c.checked ? 'true' : 'false'); }
+    else if (/^[+-]?\d[\d_]*(\.[\d_]+)?([eE][+-]?\d+)?$/.test(raw)) { c = document.createElement('input'); c.type = 'number'; c.step = 'any'; c.value = Number(raw.replace(/_/g, '')); c.onchange = () => { if (c.value !== '') out(String(Number(c.value))); }; }
+    else if ((sm = /^"((?:[^"\\]|\\.)*)"$/.exec(raw)) && !raw.startsWith('"""')) {
+      let v; try { v = JSON.parse(raw); } catch { v = sm[1]; }
+      c = document.createElement('input'); c.type = 'text'; c.value = v; c.onchange = () => out(JSON.stringify(c.value));
+    } else if (/^'[^']*'$/.test(raw) && !raw.startsWith("'''")) {
+      c = document.createElement('input'); c.type = 'text'; c.value = raw.slice(1, -1); c.onchange = () => out(c.value.includes("'") ? JSON.stringify(c.value) : `'${c.value}'`);
+    } else { c = document.createElement('textarea'); c.className = 'mini'; c.value = e.raw; c.onchange = () => out(c.value); }
+    row.lastElementChild.append(c); box.append(row);
+  });
+  return {getText() { let t = src; [...changed].sort((a, b) => b.start - a.start).forEach(e => t = t.slice(0, e.start) + e.out + t.slice(e.end)); return t; }};
+}
+
+// ================================================================ pestañas
+function tabConsole() {
+  $('#tab').innerHTML = `<pre id="log"></pre>
+    <div class="bar" style="margin-top:8px"><input type="text" id="cmd" placeholder="comando (sin /), ej: say hola" style="flex:1" onkeydown="if(event.key==='Enter')sendCmd()">
+    <button onclick="sendCmd()">Enviar</button><label class="mut"><input type="checkbox" id="auto" checked> auto-scroll</label></div>`;
+  const log = $('#log');
+  es = new EventSource(`/api/servers/${cur}/logs/stream`);
+  es.onmessage = e => {
+    JSON.parse(e.data).forEach(l => log.insertAdjacentHTML('beforeend', esc(l) + '\n'));
+    while (log.childNodes.length > 2000) log.removeChild(log.firstChild);
+    if ($('#auto').checked) log.scrollTop = log.scrollHeight;
+  };
+  return Promise.resolve();
+}
+async function sendCmd() {
+  const i = $('#cmd'), cmd = i.value.trim(); if (!cmd) return; i.value = '';
+  $('#log').insertAdjacentHTML('beforeend', '&gt; ' + esc(cmd) + '\n');
+  try {
+    const r = await api(`/api/servers/${cur}/cmd`, {method:'POST', headers:J, body:JSON.stringify({cmd})});
+    if (r.output) $('#log').insertAdjacentHTML('beforeend', esc(r.output) + '\n');
+  } catch (e) { $('#log').insertAdjacentHTML('beforeend', '[error] ' + esc(e.message) + '\n'); }
+}
+
+async function tabCrashes() {
+  const l = await api(`/api/servers/${cur}/crashes`);
+  if (!l.length) { $('#tab').innerHTML = '<p class="mut">No hay crash reports 🎉</p>'; return; }
+  $('#tab').innerHTML = `<div class="split"><div class="l">${l.map(f => `<div style="margin-bottom:6px"><a data-f="${esc(f.name)}" onclick="showCrash(this.dataset.f)">${esc(f.name)}</a><br>
+      <span class="mut" style="font-size:11px">${size(f.size)} · ${new Date(f.mtime * 1000).toLocaleString()}</span></div>`).join('')}</div>
+    <div class="rr"><div class="bar"><b id="cr-name" class="mut">Elige un crash report</b><a id="cr-dl" style="display:none">descargar</a></div><pre id="crash"></pre></div></div>`;
+  showCrash(l[0].name); // abre el más reciente
+}
+async function showCrash(f) {
+  const pre = $('#crash'), nm = $('#cr-name'); if (!pre) return;
+  nm.textContent = f + ' (cargando...)'; pre.textContent = '';
+  const t = await api(`/api/servers/${cur}/crashes/${encodeURIComponent(f)}`);
+  if (!$('#crash')) return;
+  pre.textContent = t; pre.scrollTop = 0; nm.textContent = f;
+  const dl = $('#cr-dl'); dl.href = `/api/servers/${encodeURIComponent(cur)}/fs/download?path=${encodeURIComponent('crash-reports/' + f)}`; dl.style.display = '';
+}
+async function tabFiles() {
+  const items = await api(`/api/servers/${cur}/fs?path=${encodeURIComponent(path)}`);
+  const parts = path.split('/').filter(Boolean), join = n => (path ? path + '/' : '') + n;
+  const crumbs = '<a data-p="" onclick="go(this.dataset.p)">/</a>' + parts.map((p, i) => (i ? ' / ' : ' ') + `<a data-p="${esc(parts.slice(0, i + 1).join('/'))}" onclick="go(this.dataset.p)">${esc(p)}</a>`).join('');
+  const up = path ? `<tr><td>📁 <a data-p="${esc(parts.slice(0, -1).join('/'))}" onclick="go(this.dataset.p)">..</a></td><td class="r"></td><td class="r"></td><td class="r"></td></tr>` : '';
+  $('#tab').innerHTML = `<div class="bar">${crumbs}<span style="flex:1"></span><input type="file" id="up" multiple onchange="upload()"><button onclick="upload()">Subir</button><button onclick="mkdir()">+ Carpeta</button><span class="mut" id="up-st">(o arrastra archivos aquí)</span></div>
+    <table>${up}${items.map(f => { const p = esc(join(f.name)); return `<tr>
+      <td>${f.dir ? `📁 <a data-p="${p}" onclick="go(this.dataset.p)">${esc(f.name)}</a>` : `📄 <a data-p="${p}" onclick="edit(this.dataset.p)">${esc(f.name)}</a>`}</td>
+      <td class="r">${f.dir ? '' : size(f.size)}</td><td class="r">${new Date(f.mtime*1000).toLocaleString()}</td>
+      <td class="r">${f.dir ? '' : `<a href="/api/servers/${esc(cur)}/fs/download?path=${encodeURIComponent(join(f.name))}">descargar</a> · `}<a data-p="${p}" onclick="del(this.dataset.p)">borrar</a></td></tr>`; }).join('')}</table><div id="editor"></div>`;
+  const t = $('#tab'); t.ondragover = e => e.preventDefault(); t.ondrop = e => { e.preventDefault(); upload(e.dataTransfer.files); };
+}
+function go(p) { path = p; tabFiles(); }
+async function edit(p) {
+  try {
+    const t = await getf(p);
+    $('#editor').innerHTML = `<h4>${esc(p)}</h4><textarea id="ta"></textarea><div class="bar"><button id="sv">Guardar</button><button onclick="$('#editor').innerHTML=''">Cerrar</button></div>`;
+    $('#editor').scrollIntoView({block: 'nearest'}); $('#ta').value = t; $('#sv').onclick = async () => { await put(p, $('#ta').value); alert('Guardado'); };
+  } catch (e) { alert(e.message); }
+}
+async function del(p) { if (confirm('¿Borrar ' + p + '? No se puede deshacer.')) { await api(`/api/servers/${cur}/fs?path=${encodeURIComponent(p)}`, {method:'DELETE'}); tabFiles(); } }
+async function mkdir() {
+  const n = prompt('Nombre de la carpeta'); if (!n) return;
+  await api(`/api/servers/${cur}/fs/mkdir`, {method:'POST', headers:J, body:JSON.stringify({path:(path ? path + '/' : '') + n})}); tabFiles();
+}
+function upload(files) {
+  files = files || $('#up').files; if (!files || !files.length) return;
+  const fd = new FormData(); fd.append('path', path); for (const f of files) fd.append('files', f);
+  const st = $('#up-st'), x = new XMLHttpRequest(); st.textContent = 'Subiendo...';
+  x.open('POST', `/api/servers/${cur}/fs/upload`);
+  x.upload.onprogress = e => { if (e.lengthComputable) st.textContent = `Subiendo ${Math.round(e.loaded / e.total * 100)}% (${size(e.loaded)} de ${size(e.total)})`; };
+  x.onload = () => {
+    if (x.status >= 200 && x.status < 300) { let n = ''; try { n = JSON.parse(x.responseText).uploaded; } catch {} tabFiles().then(() => { const s2 = $('#up-st'); if (s2) s2.textContent = `Subido ✔ (${n} archivo${n === 1 ? '' : 's'})`; }); }
+    else { let m = x.responseText; try { m = JSON.parse(m).error; } catch {} st.textContent = ''; alert(`Error al subir (${x.status}): ${m}`); }
+  };
+  x.onerror = () => { st.textContent = ''; alert('Error de red al subir el archivo'); };
+  x.send(fd);
+}
+
+// ---------- logs (archivos de logs/, incluidos los .gz antiguos)
+let logPath = null;
+async function tabLogs() {
+  const files = await api(`/api/servers/${cur}/logfiles`);
+  if (!files.length) { $('#tab').innerHTML = '<p class="mut">No hay archivos de log.</p>'; return; }
+  $('#tab').innerHTML = `<div class="split"><div class="l">${files.map(f => `<div><a data-p="${esc(f.path)}" onclick="openLog(this.dataset.p)">${esc(f.name)}</a>
+      <span class="mut" style="font-size:11px">${size(f.size)} · ${new Date(f.mtime * 1000).toLocaleString()}</span></div>`).join('')}</div>
+    <div class="rr"><div class="bar">
+      <input type="text" id="lg-q" placeholder="buscar en el log..." style="width:220px">
+      <select id="lg-lv"><option value="">Todos los niveles</option><option>INFO</option><option>WARN</option><option>ERROR</option><option>FATAL</option><option>DEBUG</option></select>
+      <select id="lg-n"><option value="500">500 líneas</option><option value="2000" selected>2000 líneas</option><option value="5000">5000 líneas</option><option value="20000">20000 líneas</option></select>
+      <label class="mut"><input type="checkbox" id="lg-auto"> auto-actualizar</label>
+      <button onclick="loadLog()">Actualizar</button><a id="lg-dl">descargar</a><span class="mut" id="lg-info"></span></div>
+      <pre id="lg" style="height:62vh"></pre></div></div>`;
+  let t; $('#lg-q').oninput = () => { clearTimeout(t); t = setTimeout(loadLog, 300); };
+  $('#lg-lv').onchange = $('#lg-n').onchange = loadLog;
+  $('#lg-auto').onchange = () => { clearInterval(logTimer); logTimer = $('#lg-auto').checked ? setInterval(loadLog, 3000) : null; };
+  openLog(files[0].path);
+}
+function openLog(p) { logPath = p; $('#lg-dl').href = `/api/servers/${encodeURIComponent(cur)}/fs/download?path=${encodeURIComponent(p)}`; loadLog(true); }
+async function loadLog(jump) {
+  const pre = $('#lg'); if (!pre || tab !== 'logs' || !logPath) return;
+  const qs = new URLSearchParams({path: logPath, q: $('#lg-q').value, level: $('#lg-lv').value, limit: $('#lg-n').value});
+  const r = await api(`/api/servers/${cur}/logread?${qs}`);
+  if (!$('#lg')) return;
+  const atEnd = jump === true || pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+  let lv = '';
+  pre.innerHTML = r.lines.map(l => { const m = /\/(INFO|WARN|ERROR|FATAL|DEBUG|TRACE)\]/.exec(l); if (m) lv = m[1]; return `<span class="lv-${lv}">${esc(l)}</span>`; }).join('\n');
+  $('#lg-info').textContent = `${logPath} · ${r.truncated ? 'últimas ' + r.lines.length + ' de ' + r.matched : r.matched} líneas`;
+  if (atEnd) pre.scrollTop = pre.scrollHeight;
+}
+
+// ---------- propiedades
+async function tabProps() {
+  const t = await getf('server.properties');
+  $('#tab').innerHTML = `<div class="bar"><button onclick="saveProps()">Guardar</button><button onclick="enableRcon()">Activar RCON</button><span class="mut">Los cambios se aplican al reiniciar el servidor.</span></div><div id="pf"></div>`;
+  ed = propsForm($('#pf'), t, {motd:true, hints:false});
+}
+async function saveProps() { await put('server.properties', ed.getText()); alert('Guardado. Reinicia el servidor para aplicar.'); }
+function enableRcon() {
+  ed.set('enable-rcon', 'true');
+  if (!ed.get('rcon.port')) ed.set('rcon.port', '25575');
+  if (!ed.get('rcon.password')) ed.set('rcon.password', [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join(''));
+  alert('RCON rellenado en el formulario (puerto ' + ed.get('rcon.port') + '). Pulsa Guardar y reinicia el servidor.');
+}
+
+// ---------- mods / config
+async function tabMods() {
+  const d = await api(`/api/servers/${cur}/mods`);
+  const li = p => `<div><a data-p="${esc(p)}" onclick="openCfg(this.dataset.p)">${esc(p.replace(/^config\//, ''))}</a></div>`;
+  $('#tab').innerHTML = `<div class="split"><div class="l">
+    ${d.mods.map(m => `<details open><summary><b>${esc(m.name)}</b> <span class="mut">${esc(m.version)}</span></summary><div style="margin-left:14px">${m.configs.map(li).join('')}</div></details>`).join('')}
+    ${d.others.length ? `<details><summary><b>Otros archivos en config/</b></summary><div style="margin-left:14px">${d.others.map(li).join('')}</div></details>` : ''}
+    ${d.without.length ? `<p class="mut" style="font-size:12px">Mods sin config: ${esc(d.without.join(', '))}</p>` : ''}
+    </div><div class="rr" id="cfg"><p class="mut">Elige un archivo de configuración.</p></div></div>`;
+}
+async function openCfg(p, mode, text) {
+  cfgPath = p;
+  const ext = p.split('.').pop().toLowerCase();
+  text = text ?? await getf(p).catch(e => { $('#cfg').innerHTML = `<p class="err">${esc(e.message)}</p>`; return null; });
+  if (text === null) return;
+  let form = null, canForm = false, formErr = '';
+  const box = document.createElement('div');
+  if (mode !== 'raw') {
+    if (ext === 'properties') { form = propsForm(box, text, {hints:true}); canForm = true; }
+    else if (JSONX.includes(ext)) { try { form = jsoncForm(box, text); canForm = true; } catch (e) { formErr = e.message; } }
+    else if (ext === 'toml') { try { form = tomlForm(box, text); canForm = true; } catch (e) { formErr = e.message; } }
+  }
+  $('#cfg').innerHTML = `<div class="bar"><b>${esc(p)}</b><button id="c-save">Guardar</button>${canForm || mode === 'raw' && ['properties', 'toml', ...JSONX].includes(ext) ? '<button id="c-mode"></button>' : ''}</div>${formErr ? `<p class="err">No se pudo mostrar como formulario: ${esc(formErr)}</p>` : ''}<div id="c-body"></div>`;
+  if (form) $('#c-body').append(box);
+  else { const ta = document.createElement('textarea'); ta.value = text; $('#c-body').append(ta); form = {getText: () => ta.value}; }
+  const getText = () => form.getText();
+  $('#c-save').onclick = async () => {
+    const t = getText();
+    if (JSONX.includes(ext)) { try { parseJsonc(t); } catch (e) { if (!confirm('No parece JSON válido (' + e.message + '). ¿Guardar igualmente?')) return; } }
+    await put(p, t); alert('Guardado. Reinicia el servidor para aplicar.');
+  };
+  const mb2 = $('#c-mode');
+  if (mb2) { mb2.textContent = canForm ? 'Ver como texto' : 'Ver como formulario'; mb2.onclick = () => openCfg(p, canForm ? 'raw' : 'form', getText()); }
+}
+
+// ---------- jugadores
+const rng = (a, b) => Array.from({length: b - a}, (_, i) => a + i);
+function grid(items, slots, cols) {
+  const by = {}; items.forEach(i => by[i.slot] = i);
+  return `<div class="grid" style="grid-template-columns:repeat(${cols},1fr)">${slots.map(s => {
+    const it = by[s]; if (!it) return '<div class="cell"></div>';
+    const [ns, nm] = it.id.includes(':') ? it.id.split(':') : ['minecraft', it.id];
+    return `<div class="cell" title="${esc(it.id + (it.count > 1 ? ' x' + it.count : '') + (it.extra ? '\n' + it.extra : ''))}">`
+      + `<img src="/api/icon/${encodeURIComponent(cur)}/${encodeURIComponent(ns)}/${encodeURIComponent(nm)}.png" loading="lazy" onerror="this.remove();this.nextElementSibling.style.display=''">`
+      + `<span class="t" style="display:none">${esc(nm.replace(/_/g, ' '))}</span>${it.count > 1 ? `<b>${it.count}</b>` : ''}</div>`;
+  }).join('')}</div>`;
+}
+async function tabPlayers() {
+  const l = await api(`/api/servers/${cur}/players`);
+  $('#tab').innerHTML = `<div class="split"><div class="l">${l.length ? l.map(p => `<div><a data-u="${esc(p.uuid)}" onclick="showPlayer(this.dataset.u)">${esc(p.name)}</a> <span class="mut">${new Date(p.mtime*1000).toLocaleDateString()}</span></div>`).join('') : '<p class="mut">No hay datos de jugadores.</p>'}</div><div class="rr" id="pl"></div></div>`;
+}
+async function showPlayer(u) {
+  const p = await api(`/api/servers/${cur}/players/${u}`);
+  $('#pl').innerHTML = `<p class="mut">Datos guardados el ${new Date(p.mtime*1000).toLocaleString()} (si está conectado, puede estar desfasado hasta el siguiente autoguardado). Solo lectura.</p>
+    <p>Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
+    <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
+    <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}
+    <b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}`;
+}
+
+// ---------- servidor «cerrado»
+async function tabFake() {
+  const f = await api(`/api/servers/${cur}/fake`);
+  $('#tab').innerHTML = `<p>Cuando el servidor está apagado, el panel escucha en el puerto <b>${esc(f.port)}</b> y muestra este mensaje en la lista de servidores de Minecraft. Estado: <b>${f.running ? 'activo ahora mismo' : 'inactivo (servidor encendido o desactivado)'}</b>.</p>
+    ${f.error ? `<p class="err">${esc(f.error)}</p>` : ''}
+    <label><input type="checkbox" id="f-en" ${f.enabled ? 'checked' : ''}> Activado</label>
+    <h4>MOTD (lista de servidores)</h4><div id="f-motd"></div>
+    <h4>Texto de conexión y jugadores</h4>
+    <div class="bar"><input type="text" id="f-st" value="${esc(f.status)}" style="width:260px"><span class="mut">Sustituye al «0/20» y marca la conexión como no disponible. Admite códigos § (por defecto §cOffline).</span></div>
+    <h4>Mensaje al intentar entrar</h4><div id="f-kick"></div>
+    <div class="bar" style="margin-top:10px"><button id="f-save">Guardar</button></div>
+    <h4>Diagnóstico</h4><div id="f-diag" class="mut" style="line-height:1.6"></div>
+    <div class="bar" style="margin-top:6px"><button id="f-open">Abrir cartel ahora</button><button id="f-close">Liberar puerto (120 s)</button><button id="f-ref">Actualizar</button></div>`;
+  const icon = `/api/servers/${encodeURIComponent(cur)}/fs/download?path=server-icon.png`;
+  const m = motdEditor($('#f-motd'), f.motd, {offline: true, icon, status: () => $('#f-st').value}), k = motdEditor($('#f-kick'), f.kick, {mode: 'screen'});
+  $('#f-st').oninput = () => m.redraw();
+  $('#f-ref').onclick = fakeDiag;
+  $('#f-open').onclick = async () => { await api(`/api/servers/${cur}/fake/open`, {method:'POST'}); fakeDiag(); };
+  $('#f-close').onclick = async () => { await api(`/api/servers/${cur}/fake/release?hold=120`, {method:'POST'}); fakeDiag(); };
+  fakeDiag();
+  $('#f-save').onclick = async () => {
+    await api(`/api/servers/${cur}/fake`, {method:'PUT', headers:J, body:JSON.stringify({enabled:$('#f-en').checked, motd:m.get(), kick:k.get(), status:$('#f-st').value})});
+    alert('Guardado'); tabFake();
+  };
+}
+
+async function fakeDiag() {
+  const d = await api(`/api/servers/${cur}/fake/diag`), el = $('#f-diag'); if (!el) return;
+  el.innerHTML = `Unidad: <b>${esc(d.unit)}</b> (${esc(d.state)}) · procesos java en la carpeta: <b>${d.java.length ? d.java.join(', ') : 'ninguno'}</b><br>
+    Puerto <b>${d.port}</b> en uso por: <b>${esc(d.owner)}</b> · cartel ${d.running ? 'abierto' : 'cerrado'}${d.hold ? ' · en pausa ' + d.hold + ' s' : ''}
+    ${d.loaded ? '' : '<br><span class="err">systemd no encuentra la unidad ' + esc(d.unit) + ': este servidor no tendrá cartel (usa «units» en config.json si se llama distinto)</span>'}
+    ${d.shares_port.length ? '<br><span class="err">Comparte el puerto ' + d.port + ' con: ' + esc(d.shares_port.join(', ')) + '</span> · cartel abierto por: <b>' + esc(d.fake_owner || 'nadie') + '</b>' : ''}
+    ${d.error ? `<br><span class="err">${esc(d.error)}</span>` : ''}<br>Config guardada en: ${esc(d.data_dir)}`;
+}
