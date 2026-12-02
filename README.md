@@ -8,7 +8,8 @@ Panel web ligero para gestionar servidores de Minecraft en un Linux con **system
 
 ## Qué hace
 
-- **Control** de cada servidor (encender, reiniciar, apagar) usando su servicio de systemd, con CPU/RAM del proceso y métricas del equipo.
+- **Control** de cada servidor (encender, reiniciar, apagar y, como último recurso, **💀 matar** el proceso a la fuerza) usando su servicio de systemd, con CPU/RAM del proceso y métricas del equipo.
+- **Una URL por servidor y pestaña**: `http://IP:8080/survival/consola/`, `/survival/archivos/config/`… se pueden guardar en marcadores. Entrar solo en `/survival/` redirige a su consola.
 - **Consola** con logs en vivo y envío de comandos por RCON. El `say` se envía como `[server]` en vez de `[Rcon]`.
 - **Logs** (también los `.gz` antiguos) con búsqueda y filtro por nivel, y **crash reports**.
 - **Archivos** del servidor: navegar, editar, descargar, subir (con progreso y arrastrar y soltar) y borrar, siempre dentro de la carpeta del servidor.
@@ -40,7 +41,7 @@ El instalador:
 
 1. copia el panel a `/opt/mcpanel` y crea su entorno de Python;
 2. crea `config.json` (si no existe) y el servicio `mcpanel.service`;
-3. permite a ese usuario ejecutar **solo** `start`, `stop` y `restart` de tus servicios (`/etc/sudoers.d/mcpanel`, validado con `visudo`);
+3. permite a ese usuario ejecutar **solo** `start`, `stop`, `restart` y `kill` de tus servicios (`/etc/sudoers.d/mcpanel`, validado con `visudo`);
 4. añade a cada servicio un pre-arranque que libera el puerto del cartel de «cerrado».
 
 No modifica tus servicios en nada más. Para **actualizar**, haz `git pull` y vuelve a ejecutar `install.sh`: no pisa `config.json` ni `data/`.
@@ -114,6 +115,10 @@ deploy/             plantilla del servicio de systemd
 install.sh          instalador
 config.example.json configuración de ejemplo
 ```
+
+## Créditos
+
+Los iconos de la interfaz son SVG propios basados en [Feather](https://feathericons.com) (licencia MIT).
 
 ## Aviso legal
 

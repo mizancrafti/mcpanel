@@ -101,10 +101,11 @@ install -d "$D/etc/systemd/system"
 sed -e "s|@USER@|$RUN_USER|g" -e "s|@DIR@|$DIR|g" "$HERE/deploy/mcpanel.service.in" > "$D/etc/systemd/system/mcpanel.service"
 
 if [ -n "$SERVERS" ]; then
-    say "permitiendo a '$RUN_USER' encender/apagar/reiniciar solo esos servicios (sudoers)"
+    say "permitiendo a '$RUN_USER' encender/apagar/reiniciar/matar solo esos servicios (sudoers)"
     rules=""
     for s in "${SERVER_LIST[@]}"; do
         for a in start stop restart; do rules="$rules${rules:+, }$SYSTEMCTL $a $s.service"; done
+        rules="$rules, $SYSTEMCTL kill --signal=SIGKILL $s.service"
     done
     tmp="$(mktemp)"
     printf '# Generado por MC Panel: el panel solo puede controlar estos servicios\n%s ALL=(root) NOPASSWD: %s\n' "$RUN_USER" "$rules" > "$tmp"

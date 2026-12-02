@@ -7,6 +7,7 @@ from collections import deque
 import json
 import os
 import re
+import signal
 import shutil
 import socket
 import struct
@@ -24,7 +25,7 @@ try:
     import tomllib
 except ImportError:  # Python < 3.11
     tomllib = None
-from flask import Flask, Response, abort, jsonify, request, send_file
+from flask import Flask, Response, abort, jsonify, redirect, request, send_file
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("MCPANEL_CONFIG", BASE_DIR / "config.json"))
@@ -886,6 +887,29 @@ def index():
     return send_file(BASE_DIR / "static" / "index.html")
 
 
+# Cada servidor y pestaña tiene su URL:  /<servidor>/<pestaña>/   (y /<servidor>/archivos/<ruta>/ dentro de Archivos).
+# Todas sirven la misma página; el JavaScript lee la URL y muestra lo que toca.
+TAB_SLUGS = ("consola", "logs", "crashes", "archivos", "propiedades", "mods", "jugadores", "cerrado")
+RESERVED_PATHS = ("api", "static")
+
+
+@app.get("/<server>/")
+def server_root(server):
+    if server in RESERVED_PATHS:
+        abort(404)
+    return redirect(f"/{server}/consola/")
+
+
+@app.get("/<server>/<tab>/")
+@app.get("/<server>/<tab>/<path:rest>")
+def server_page(server, tab, rest=""):
+    if server in RESERVED_PATHS:
+        abort(404)
+    if tab not in TAB_SLUGS:
+        return redirect(f"/{server}/consola/")
+    return send_file(BASE_DIR / "static" / "index.html")
+
+
 @app.get("/api/system")
 def system():
     vm, sw, du = psutil.virtual_memory(), psutil.swap_memory(), psutil.disk_usage(str(ROOT))
@@ -923,6 +947,52 @@ def info(name):
         except Exception as e:
             data["players"] = f"(RCON: {e})"
     return jsonify(data)
+
+
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
+def cgroup_pids(unit):
+    """PIDs de TODOS los procesos del servicio (servidor, scripts de ExecStop, etc.) según su cgroup."""
+    cg = subprocess.run(["systemctl", "show", unit, "-p", "ControlGroup", "--value"],
+                        capture_output=True, text=True).stdout.strip()
+    if not cg.startswith("/"):
+        return []
+    try:
+        return [int(x) for x in (CGROUP_ROOT / cg.lstrip("/") / "cgroup.procs").read_text().split()]
+    except (OSError, ValueError):
+        return []
+
+
+@app.post("/api/servers/<name>/kill")
+def kill(name):
+    """Último recurso: SIGKILL a todos los procesos del servidor (sin guardar el mundo)."""
+    server_dir(name)
+    unit = unit_of(name)
+    _, main, _ = unit_info(name)
+    pids = set(cgroup_pids(unit)) | set(java_pids(name)) | ({main} if main else set())
+    pids -= {1, os.getpid()}
+    if not pids:
+        return jsonify(ok=True, killed=[], message="No hay ningún proceso de este servidor en marcha.")
+    killed, failed = [], []
+    for pid in sorted(pids):
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed.append(pid)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            failed.append(pid)
+    if not killed and not failed:  # los PIDs ya habían desaparecido
+        return jsonify(ok=True, killed=[], message="No hay ningún proceso de este servidor en marcha.")
+    if failed:  # el servidor corre con otro usuario: pedírselo a systemd (necesita la regla en sudoers)
+        r = subprocess.run(["sudo", "-n", "systemctl", "kill", "--signal=SIGKILL", unit], capture_output=True, text=True)
+        if r.returncode == 0:
+            killed, failed = killed + failed, []
+    if failed:
+        return jsonify(error=f"No tengo permiso para matar los procesos {failed}. El panel debe correr con el mismo usuario que "
+                             f"el servidor, o añade 'systemctl kill --signal=SIGKILL {unit}' al sudoers."), 403
+    return jsonify(ok=True, killed=killed, message=f"Proceso(s) matado(s): {', '.join(map(str, killed))}.")
 
 
 @app.post("/api/servers/<name>/<action>")

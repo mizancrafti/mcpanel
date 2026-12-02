@@ -27,6 +27,7 @@
   .b-start { background:#1c5d33; border-color:#2ea043; } .b-start:hover { background:#25783f; border-color:#3fb950; }
   .b-restart { background:#6b4a0f; border-color:#d29922; } .b-restart:hover { background:#86600f; border-color:#e3b341; }
   .b-stop { background:#6e1d1b; border-color:#f85149; } .b-stop:hover { background:#8c2623; border-color:#ff7b72; }
+  .b-kill { background:#1a0b0c; border-color:#7a2a2c; } .b-kill:hover { background:#340f11; border-color:#ff7b72; }
   /* toda la fila es clicable (el JS dispara el primer enlace con acción de la fila) */
   table tr:has(a[onclick]), .split > .l > div:has(> a[onclick]), .split > .l details > div > div:has(> a[onclick]) { cursor:pointer; }
   .srv { padding:8px; border:1px solid var(--bd); border-radius:6px; margin-bottom:8px; cursor:pointer; background:var(--card); }
@@ -56,6 +57,16 @@
   .prow > label { width:280px; flex-shrink:0; word-break:break-all; } .prow label small, details.jn > summary small { display:block; color:var(--mut); font-size:11px; font-weight:400; white-space:pre-line; }
   .prow .f { flex:1; min-width:0; } .prow input[type=text], .prow input[type=number], .prow select { width:100%; max-width:420px; }
   details.jn { margin:4px 0 4px 14px; border-left:2px solid var(--bd); padding-left:10px; } details.jn > summary { cursor:pointer; padding:4px 0; font-weight:600; }
+  /* iconos SVG y botones de control del mismo tamaño */
+  .ic { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; vertical-align:-3px; }
+  .ic-dir { color:#d29922; } td .ic { margin-right:5px; }
+  .ctl { display:inline-flex; align-items:center; justify-content:center; gap:8px; width:118px; height:34px; padding:0; }
+  .al button { display:inline-flex; align-items:center; justify-content:center; padding:3px 8px; }
+  /* editor de archivos: aire entre la lista, el texto y los botones */
+  #editor { margin-top:18px; }
+  #editor h4 { margin:0 0 10px; }
+  #editor textarea { display:block; margin-bottom:14px; }
+  #editor .bar { gap:10px; }
   textarea.mini { height:60px; font-size:12px; } .bad { border-color:var(--bad) !important; }
   /* MOTD */
   .pal { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px; }
@@ -77,6 +88,18 @@
 </style>
 </head>
 <body>
+<!-- iconos SVG (estilo Feather, MIT): se usan con <svg class="ic"><use href="#i-nombre"/></svg>; heredan el color del texto -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></symbol>
+  <symbol id="i-skull" viewBox="0 0 24 24"><path d="M12 3C7.6 3 4.5 6 4.5 10c0 2.4 1.1 4.1 3 5.2V19a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-3.8c1.9-1.1 3-2.8 3-5.2C19.5 6 16.4 3 12 3z"/><circle cx="9" cy="10.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="10.5" r="1.5" fill="currentColor" stroke="none"/><path d="M12 13.2l-1.1 2.2h2.2z" fill="currentColor" stroke="none"/><path d="M10.2 20v-2.2M13.8 20v-2.2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></symbol>
+  <symbol id="i-al-left" viewBox="0 0 24 24"><line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/></symbol>
+  <symbol id="i-al-center" viewBox="0 0 24 24"><line x1="18" y1="10" x2="6" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="18" y1="18" x2="6" y2="18"/></symbol>
+  <symbol id="i-al-right" viewBox="0 0 24 24"><line x1="21" y1="10" x2="7" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="21" y1="18" x2="7" y2="18"/></symbol>
+</svg>
 <header>
   <b class="brand"><svg class="logo" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true"><rect width="8" height="8" fill="#4fa23c"/><rect x="0" y="0" width="1" height="1" fill="#6ec65a"/><rect x="4" y="0" width="1" height="1" fill="#6ec65a"/><rect x="7" y="1" width="1" height="1" fill="#6ec65a"/><rect x="0" y="4" width="1" height="1" fill="#6ec65a"/><rect x="7" y="5" width="1" height="1" fill="#6ec65a"/><rect x="0" y="7" width="1" height="1" fill="#6ec65a"/><rect x="7" y="7" width="1" height="1" fill="#6ec65a"/><rect x="2" y="0" width="1" height="1" fill="#357a2a"/><rect x="6" y="0" width="1" height="1" fill="#357a2a"/><rect x="0" y="1" width="1" height="1" fill="#357a2a"/><rect x="4" y="1" width="1" height="1" fill="#357a2a"/><rect x="7" y="3" width="1" height="1" fill="#357a2a"/><rect x="1" y="5" width="1" height="1" fill="#357a2a"/><rect x="0" y="6" width="1" height="1" fill="#357a2a"/><rect x="6" y="7" width="1" height="1" fill="#357a2a"/><rect x="1" y="2" width="1" height="1" fill="#101410"/><rect x="2" y="2" width="1" height="1" fill="#101410"/><rect x="1" y="3" width="1" height="1" fill="#101410"/><rect x="2" y="3" width="1" height="1" fill="#101410"/><rect x="5" y="2" width="1" height="1" fill="#101410"/><rect x="6" y="2" width="1" height="1" fill="#101410"/><rect x="5" y="3" width="1" height="1" fill="#101410"/><rect x="6" y="3" width="1" height="1" fill="#101410"/><rect x="3" y="4" width="1" height="1" fill="#101410"/><rect x="4" y="4" width="1" height="1" fill="#101410"/><rect x="2" y="5" width="1" height="1" fill="#101410"/><rect x="3" y="5" width="1" height="1" fill="#101410"/><rect x="4" y="5" width="1" height="1" fill="#101410"/><rect x="5" y="5" width="1" height="1" fill="#101410"/><rect x="2" y="6" width="1" height="1" fill="#101410"/><rect x="3" y="6" width="1" height="1" fill="#101410"/><rect x="4" y="6" width="1" height="1" fill="#101410"/><rect x="5" y="6" width="1" height="1" fill="#101410"/><rect x="2" y="7" width="1" height="1" fill="#101410"/><rect x="5" y="7" width="1" height="1" fill="#101410"/></svg>MC Panel</b>
   <span>CPU <i id="s-cpu">-</i></span><span>RAM <i id="s-ram">-</i></span><span>Swap <i id="s-swap">-</i></span>

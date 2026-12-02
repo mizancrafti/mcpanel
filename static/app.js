@@ -11,6 +11,9 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>'
 const J = {'Content-Type': 'application/json'};
 let logTimer = null, cur = null, tab = 'console', es = null, path = '', ed = null, cfgPath = null;
 const JSONX = ['json', 'json5', 'jsonc'];
+const SLUG = {console:'consola', logs:'logs', crashes:'crashes', files:'archivos', props:'propiedades', mods:'mods', players:'jugadores', fake:'cerrado'};
+const TAB_OF = Object.fromEntries(Object.entries(SLUG).map(([k, v]) => [v, k]));
+const ic = (n, cls = '') => `<svg class="ic ${cls}"><use href="#i-${n}"/></svg>`;
 const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', fake:'Servidor cerrado'};
 
 async function api(url, opts) {
@@ -45,10 +48,32 @@ async function refresh() {
       </div>`).join('');
   } catch (e) { console.error(e); }
 }
-setInterval(refresh, 3000); refresh();
+setInterval(refresh, 3000);
 
-function pick(n) { cur = n; tab = 'console'; path = ''; render(); refresh(); }
-function setTab(t) { tab = t; render(); }
+// ---------- rutas: /<servidor>/<pestaña>/  (y /<servidor>/archivos/<ruta>/)
+const urlFor = () => '/' + encodeURIComponent(cur) + '/' + SLUG[tab] + '/' + (tab === 'files' && path ? path.split('/').map(encodeURIComponent).join('/') + '/' : '');
+function syncUrl(replace) {
+  if (!cur) return;
+  const u = urlFor();
+  if (location.pathname !== u) history[replace ? 'replaceState' : 'pushState'](null, '', u);
+  document.title = cur + ' · MC Panel';
+}
+async function route() { // lee la URL y muestra el servidor y la pestaña que toquen
+  const seg = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  if (es) { es.close(); es = null; }
+  if (logTimer) { clearInterval(logTimer); logTimer = null; }
+  if (!seg.length) { cur = null; document.title = 'MC Panel'; $('#main').innerHTML = '<p class="mut">Elige un servidor.</p>'; return refresh(); }
+  const list = await api('/api/servers').catch(() => []);
+  if (!list.some(s => s.name === seg[0])) {
+    cur = null; document.title = 'MC Panel';
+    $('#main').innerHTML = `<p class="err">No existe el servidor «${esc(seg[0])}».</p><p><a href="/">Volver al inicio</a></p>`; return refresh();
+  }
+  cur = seg[0]; tab = TAB_OF[seg[1]] || 'console'; path = tab === 'files' ? seg.slice(2).join('/') : '';
+  syncUrl(true); render(); refresh();
+}
+window.addEventListener('popstate', route);
+function pick(n) { cur = n; tab = 'console'; path = ''; syncUrl(); render(); refresh(); }
+function setTab(t) { tab = t; if (t !== 'files') path = ''; syncUrl(); render(); }
 
 function render() {
   if (es) { es.close(); es = null; }
@@ -56,13 +81,18 @@ function render() {
   ed = null;
   $('#main').innerHTML = `
     <div class="bar"><b style="font-size:16px">${esc(cur)}</b>
-      <button class="b-start" onclick="ctl('start')">▶ Encender</button><button class="b-restart" onclick="ctl('restart')">⟳ Reiniciar</button><button class="b-stop" onclick="ctl('stop')">■ Apagar</button>
+      <button class="ctl b-start" onclick="ctl('start')">${ic('play')}Encender</button><button class="ctl b-restart" onclick="ctl('restart')">${ic('restart')}Reiniciar</button><button class="ctl b-stop" onclick="ctl('stop')">${ic('stop')}Apagar</button><button class="ctl b-kill" onclick="killIt()" title="Mata el proceso a la fuerza (SIGKILL), sin guardar el mundo">${ic('skull')}Matar</button>
       <span class="mut" id="info"></span></div>
     <div class="bar tabs">${Object.entries(TABS).map(([k, v]) => `<button class="${k===tab?'on':''}" onclick="setTab('${k}')">${v}</button>`).join('')}</div>
     <div id="tab"></div>`;
   api(`/api/servers/${cur}/info`).then(i => $('#info').textContent = `puerto ${i.port || '?'} · ${i.players || 'sin RCON / apagado'}`).catch(e => $('#info').textContent = e.message);
   ({console:tabConsole, logs:tabLogs, crashes:tabCrashes, files:tabFiles, props:tabProps, mods:tabMods, players:tabPlayers, fake:tabFake})[tab]()
     .catch?.(e => $('#tab').innerHTML = `<p class="err">${esc(e.message)}</p>`);
+}
+async function killIt() {
+  if (!confirm(`¿MATAR a la fuerza el servidor «${cur}»?\n\nEs el último recurso: no guarda el mundo y puede perder los últimos cambios (e incluso corromper chunks). Usa «Apagar» siempre que puedas.`)) return;
+  const r = await api(`/api/servers/${cur}/kill`, {method:'POST'});
+  alert(r.message); setTimeout(refresh, 800);
 }
 async function ctl(a) {
   if (a !== 'start' && !confirm(`¿${a} ${cur}?`)) return;
@@ -179,7 +209,7 @@ function motdEditor(el, value, opt = {}) {
   const screen = opt.mode === 'screen';
   const pal = Object.entries(MC).map(([k, c]) => `<button data-c="${k}" style="background:${c};color:${['0','1','4','5','8','9'].includes(k)?'#fff':'#000'}" title="§${k}">${k}</button>`).join('')
     + [['l','B'],['o','I'],['n','U'],['m','S'],['k','?'],['r','reset']].map(([k, t]) => `<button class="f" data-c="${k}" title="§${k}">${t}</button>`).join('');
-  const al = screen ? '' : '<span class="al"><button data-a="l" title="Izquierda">◀</button><button data-a="c" title="Centrar">■</button><button data-a="r" title="Derecha">▶</button></span>';
+  const al = screen ? '' : `<span class="al"><button data-a="l" title="Izquierda">${ic('al-left')}</button><button data-a="c" title="Centrar">${ic('al-center')}</button><button data-a="r" title="Derecha">${ic('al-right')}</button></span>`;
   el.innerHTML = `<div class="pal">${pal}</div>
     <div class="mrow"><input type="text" class="motd-in" placeholder="línea 1">${al}<span class="mw"></span></div>
     <div class="mrow"><input type="text" class="motd-in" placeholder="línea 2">${al}<span class="mw"></span></div>
@@ -470,15 +500,15 @@ async function tabFiles() {
   const items = await api(`/api/servers/${cur}/fs?path=${encodeURIComponent(path)}`);
   const parts = path.split('/').filter(Boolean), join = n => (path ? path + '/' : '') + n;
   const crumbs = '<a data-p="" onclick="go(this.dataset.p)">/</a>' + parts.map((p, i) => (i ? ' / ' : ' ') + `<a data-p="${esc(parts.slice(0, i + 1).join('/'))}" onclick="go(this.dataset.p)">${esc(p)}</a>`).join('');
-  const up = path ? `<tr><td>📁 <a data-p="${esc(parts.slice(0, -1).join('/'))}" onclick="go(this.dataset.p)">..</a></td><td class="r"></td><td class="r"></td><td class="r"></td></tr>` : '';
+  const up = path ? `<tr><td>${ic('folder', 'ic-dir')}<a data-p="${esc(parts.slice(0, -1).join('/'))}" onclick="go(this.dataset.p)">..</a></td><td class="r"></td><td class="r"></td><td class="r"></td></tr>` : '';
   $('#tab').innerHTML = `<div class="bar">${crumbs}<span style="flex:1"></span><input type="file" id="up" multiple onchange="upload()"><button onclick="upload()">Subir</button><button onclick="mkdir()">+ Carpeta</button><span class="mut" id="up-st">(o arrastra archivos aquí)</span></div>
     <table>${up}${items.map(f => { const p = esc(join(f.name)); return `<tr>
-      <td>${f.dir ? `📁 <a data-p="${p}" onclick="go(this.dataset.p)">${esc(f.name)}</a>` : `📄 <a data-p="${p}" onclick="edit(this.dataset.p)">${esc(f.name)}</a>`}</td>
+      <td>${f.dir ? `${ic('folder', 'ic-dir')}<a data-p="${p}" onclick="go(this.dataset.p)">${esc(f.name)}</a>` : `${ic('file')}<a data-p="${p}" onclick="edit(this.dataset.p)">${esc(f.name)}</a>`}</td>
       <td class="r">${f.dir ? '' : size(f.size)}</td><td class="r">${new Date(f.mtime*1000).toLocaleString()}</td>
       <td class="r">${f.dir ? '' : `<a href="/api/servers/${esc(cur)}/fs/download?path=${encodeURIComponent(join(f.name))}">descargar</a> · `}<a data-p="${p}" onclick="del(this.dataset.p)">borrar</a></td></tr>`; }).join('')}</table><div id="editor"></div>`;
   const t = $('#tab'); t.ondragover = e => e.preventDefault(); t.ondrop = e => { e.preventDefault(); upload(e.dataTransfer.files); };
 }
-function go(p) { path = p; tabFiles(); }
+function go(p) { path = p; syncUrl(); tabFiles(); }
 async function edit(p) {
   try {
     const t = await getf(p);
@@ -645,3 +675,5 @@ async function fakeDiag() {
     ${d.shares_port.length ? '<br><span class="err">Comparte el puerto ' + d.port + ' con: ' + esc(d.shares_port.join(', ')) + '</span> · cartel abierto por: <b>' + esc(d.fake_owner || 'nadie') + '</b>' : ''}
     ${d.error ? `<br><span class="err">${esc(d.error)}</span>` : ''}<br>Config guardada en: ${esc(d.data_dir)}`;
 }
+
+route();
