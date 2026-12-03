@@ -135,7 +135,8 @@ fi
 if [ -z "$DESTDIR" ]; then
     systemctl daemon-reload
     if [ "$START" -eq 1 ]; then
-        systemctl enable --now mcpanel
+        systemctl enable mcpanel
+        systemctl restart mcpanel   # también al actualizar: así carga el código nuevo
         sleep 2
         systemctl is-active --quiet mcpanel && say "mcpanel está en marcha" || echo "AVISO: mcpanel no arrancó; mira: journalctl -u mcpanel -n 30"
     else
