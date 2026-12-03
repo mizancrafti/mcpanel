@@ -1014,10 +1014,15 @@ def command(name):
         abort(400)
     tag = CFG.get("say_tag", "[server]")
     m = re.match(r"^say\s+(.+)$", cmd, re.I | re.S)
+    announced = None
     if m and tag:  # RCON muestra "[Rcon] msg"; con tellraw el prefijo lo elegimos nosotros
-        cmd = "tellraw @a " + json.dumps({"text": f"{tag} {m.group(1)}"}, ensure_ascii=False)
+        announced = f"{tag} {m.group(1)}"
+        cmd = "tellraw @a " + json.dumps({"text": announced}, ensure_ascii=False)
     try:
-        return jsonify(output=server_rcon(name, cmd))
+        out = server_rcon(name, cmd)
+        if announced:  # tellraw no queda en latest.log: se anota en logs/panel.log
+            panel_log(name, "panel", announced)
+        return jsonify(output=out)
     except Exception as e:
         return jsonify(error=str(e)), 500
 
@@ -1027,7 +1032,22 @@ def sse(obj):
     return "data: " + json.dumps(obj) + "\n\n"
 
 
-def follow(path: Path):
+def panel_log(name, who, text):
+    """Anota en logs/panel.log lo que se difunde con tellraw: Minecraft solo registra el chat y el say, no el tellraw."""
+    try:
+        d = ROOT / name / "logs"
+        d.mkdir(exist_ok=True)
+        f = d / "panel.log"
+        if f.exists() and f.stat().st_size > 1_000_000:   # rotación sencilla
+            f.replace(d / "panel-old.log")
+        text = re.sub("§.", "", text).replace("\n", " ")
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%H:%M:%S')}] [{who}/INFO]: {text}\n")
+    except OSError:
+        pass
+
+
+def follow(path: Path, history=300):
     last_hb, f, ino, first = time.time(), None, None, True
     while True:
         try:
@@ -1045,8 +1065,12 @@ def follow(path: Path):
             f = open(path, "r", encoding="utf-8", errors="replace")
             ino = st.st_ino
             if first:
-                f.seek(max(0, st.st_size - 96 * 1024))
-                yield sse(f.read().splitlines()[-300:])
+                if history:
+                    f.seek(max(0, st.st_size - 96 * 1024))
+                    yield sse(f.read().splitlines()[-history:])
+                else:  # solo lo que se escriba a partir de ahora
+                    f.seek(0, 2)
+                    yield sse([])
                 first = False
         lines = f.read().splitlines()
         if lines:
@@ -1060,8 +1084,12 @@ def follow(path: Path):
 
 @app.get("/api/servers/<name>/logs/stream")
 def logs_stream(name):
-    path = server_dir(name) / "logs" / "latest.log"
-    return Response(follow(path), mimetype="text/event-stream",
+    fname = request.args.get("file", "latest.log")
+    if not re.match(r"^[A-Za-z0-9_.-]+\.log$", fname):
+        abort(400)
+    path = server_dir(name) / "logs" / fname
+    history = 0 if request.args.get("history") == "0" else 300
+    return Response(follow(path, history), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 

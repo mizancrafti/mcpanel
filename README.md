@@ -8,20 +8,20 @@ Panel web ligero para gestionar servidores de Minecraft en un Linux con **system
 
 ## Qué hace
 
-- **Control** de cada servidor (encender, reiniciar, apagar y, como último recurso, **💀 matar** el proceso a la fuerza) usando su servicio de systemd, con CPU/RAM del proceso y métricas del equipo.
+- **Control** de cada servidor (encender, reiniciar, apagar y, como último recurso, **matar**) usando su servicio de systemd, con CPU/RAM del proceso y métricas del equipo. *Matar* envía SIGKILL a todos los procesos del servicio, sin guardar el mundo, y pide confirmación; si tu servicio tiene `Restart=always` u `on-failure`, systemd puede volver a arrancarlo.
 - **Una URL por servidor y pestaña**: `http://IP:8080/survival/consola/`, `/survival/archivos/config/`… se pueden guardar en marcadores. Entrar solo en `/survival/` redirige a su consola.
-- **Consola** con logs en vivo y envío de comandos por RCON. El `say` se envía como `[server]` en vez de `[Rcon]`.
+- **Consola** con logs en vivo y envío de comandos por RCON. El `say` se envía como `[server]` en vez de `[Rcon]`. Como Minecraft no escribe el `tellraw` en `latest.log`, esos avisos (y los de la cuenta atrás al apagar) se anotan en `logs/panel.log`: salen en la consola en vivo y en la pestaña *Logs*.
 - **Logs** (también los `.gz` antiguos) con búsqueda y filtro por nivel, y **crash reports**.
 - **Archivos** del servidor: navegar, editar, descargar, subir (con progreso y arrastrar y soltar) y borrar, siempre dentro de la carpeta del servidor.
 - **Propiedades** (`server.properties`) con formulario generado a partir del propio archivo, y un editor de **MOTD** que dibuja la lista de servidores con la fuente real de Minecraft y permite centrar el texto.
 - **Mods / Config**: detecta los mods (Fabric, Quilt, NeoForge, Forge) y les asocia sus configs, tanto `config/archivo` como `config/<mod>/…` y `<mundo>/serverconfig`. Los `.json`, `.jsonc`, `.json5`, `.toml` y `.properties` se editan como formulario, con los comentarios del archivo como descripción de cada ajuste; al guardar solo se tocan los valores cambiados.
 - **Jugadores**: inventario, armadura y ender chest (solo lectura) leyendo `playerdata`.
-- **Servidor «cerrado»**: cuando un servidor está apagado, el panel responde en su puerto con un MOTD y un mensaje de expulsión propios (`Offline`, icono rojo en la lista de servidores). Se libera solo al encender el servidor real.
+- **Servidor «cerrado»**: cuando un servidor está apagado, el panel responde en su puerto con un MOTD y un mensaje de expulsión propios (`Offline`, icono rojo en la lista de servidores). Se libera solo al encender el servidor real. Si varias carpetas comparten puerto solo se abre un cartel, y se liberan todos al arrancar cualquiera de ellas; las carpetas que no son servidores (zips, backups) se ignoran.
 
 ## Requisitos
 
 - Linux con **systemd** (probado en Arch; debería valer en Debian/Ubuntu/Fedora).
-- Python 3.8 o superior con `venv`, `curl`, `sudo` y (recomendado) `ss` (paquete `iproute2`).
+- Python 3.8 o superior (probado con 3.12) con `venv`, `curl`, `sudo` y (recomendado) `ss` (paquete `iproute2`).
 - Cada servidor es una carpeta dentro de una carpeta común (por defecto `/srv/minecraft/<servidor>`) y se ejecuta como un servicio de systemd (`<servidor>.service`).
 - RCON activado en el servidor (el panel lo activa con un botón).
 
@@ -81,7 +81,7 @@ Para encender y apagar desde el panel hace falta además el sudoers; mira lo que
 | `host`, `port` | Dónde escucha. Siempre escucha también en `127.0.0.1` | `0.0.0.0`, `8080` |
 | `allowed_networks` | Redes que pueden usar el panel (lista vacía = cualquiera) | redes privadas + Tailscale |
 | `max_upload_mb` | Tamaño máximo de una subida | `1024` |
-| `say_tag` | Prefijo de los `say` de la consola (vacío = `say` normal) | `[server]` |
+| `say_tag` | Prefijo de los `say` de la consola, enviados con `tellraw` y anotados en `logs/panel.log` (vacío = `say` normal) | `[server]` |
 | `assets_jars` | Jars extra con texturas y fuentes, p. ej. el jar del cliente de Minecraft | `[]` |
 | `fake_defaults` | Textos por defecto del cartel (`motd`, `kick`, `status`) | genéricos |
 
@@ -91,7 +91,7 @@ Variable de entorno `MCPANEL_CONFIG`: ruta alternativa al archivo de configuraci
 
 - **No hay autenticación.** Quien llegue al puerto puede ejecutar comandos en tus servidores y editar o borrar sus archivos. Por eso `allowed_networks` limita por defecto a redes privadas y Tailscale: no lo abras a internet.
 - Las operaciones de archivos quedan limitadas a la carpeta de cada servidor.
-- El panel solo puede controlar los servicios que `install.sh` pone en el sudoers.
+- El panel solo puede controlar con systemd los servicios que `install.sh` pone en el sudoers. *Matar* usa señales directas: funciona sin sudo si el panel corre con el mismo usuario que el servidor (y solo sobre los procesos de ese servicio).
 - La contraseña de RCON se lee del `server.properties`; no la guardes en la unidad de systemd. RCON escucha en todas las interfaces por defecto: bloquea su puerto en el cortafuegos si no lo necesitas fuera.
 - Si lo necesitas en internet, ponlo detrás de un proxy inverso con autenticación (o de una VPN).
 
@@ -103,6 +103,10 @@ Variable de entorno `MCPANEL_CONFIG`: ruta alternativa al archivo de configuraci
 | Los botones no hacen nada | `sudo -l -U <usuario>` y `journalctl -u mcpanel -f` |
 | La consola dice «RCON desactivado» | Pestaña *Propiedades* → *Activar RCON*, guardar y reiniciar |
 | No avisa al apagar | `sudo -u <usuario> mc-stop.sh --test <carpeta> <Nombre>` |
+| No sale en `latest.log` lo que se avisa con `[server]` | Es normal: Minecraft no registra el `tellraw`. Mira `logs/panel.log` (pestaña *Logs* o consola en vivo) |
+| *Matar* y el servidor vuelve a arrancar | Tu unidad tiene `Restart=always`/`on-failure`: es systemd quien lo relanza |
+| Tras actualizar algo va mal | `sudo ./update.sh --rollback` vuelve a la versión anterior |
+| El cartel no sale y el diagnóstico dice «no encuentra la unidad» | El servicio no se llama `<carpeta>.service`: indícalo en `units` |
 | Una carpeta aparece como servidor sin serlo | Solo cuentan las que tienen `server.properties`, `eula.txt`, `run.sh`, `libraries` o `world` |
 
 ## Estructura
@@ -115,6 +119,8 @@ deploy/             plantilla del servicio de systemd
 install.sh          instalador
 config.example.json configuración de ejemplo
 ```
+
+Se crean al instalar (no están en el repositorio): `config.json` (tu configuración) y `data/` (textos del cartel y caché de texturas).
 
 ## Créditos
 
