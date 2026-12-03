@@ -67,9 +67,11 @@ IFS=',' read -r -a SERVER_LIST <<< "$SERVERS"
 # ---------------------------------------------------------------- panel
 say "copiando el panel a $D$DIR"
 install -d "$D$DIR"
-install -m 644 "$HERE/app.py" "$HERE/requirements.txt" "$HERE/config.example.json" "$D$DIR/"
-rm -rf "$D$DIR/static" "$D$DIR/scripts"
-cp -r "$HERE/static" "$HERE/scripts" "$D$DIR/"
+# Usa cp -f para sobrescribir solo si difieren (compatibles con git pull + install.sh)
+cp -f "$HERE/app.py" "$HERE/requirements.txt" "$HERE/config.example.json" "$D$DIR/"
+# static y scripts: sincroniza borrando lo que ya no existe en origen
+rsync -a --delete "$HERE/static/" "$D$DIR/static/"
+rsync -a --delete "$HERE/scripts/" "$D$DIR/scripts/"
 if [ ! -f "$D$DIR/config.json" ]; then
     cp "$HERE/config.example.json" "$D$DIR/config.json"
     python3 - "$D$DIR/config.json" "$MC_ROOT" "$PORT" <<'EOF'
