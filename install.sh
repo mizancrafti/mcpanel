@@ -67,8 +67,11 @@ IFS=',' read -r -a SERVER_LIST <<< "$SERVERS"
 # ---------------------------------------------------------------- panel
 say "copiando el panel a $D$DIR"
 install -d "$D$DIR"
-# Usa cp -f para sobrescribir solo si difieren (compatibles con git pull + install.sh)
-cp -f "$HERE/app.py" "$HERE/requirements.txt" "$HERE/config.example.json" "$D$DIR/"
+# Copia solo si difiere (compatibles con git pull + install.sh)
+copy_if_diff() { [ -e "$2" ] && cmp -s "$1" "$2" || cp -f "$1" "$2"; }
+copy_if_diff "$HERE/app.py" "$D$DIR/app.py"
+copy_if_diff "$HERE/requirements.txt" "$D$DIR/requirements.txt"
+copy_if_diff "$HERE/config.example.json" "$D$DIR/config.example.json"
 # static y scripts: sincroniza borrando lo que ya no existe en origen
 rsync -a --delete "$HERE/static/" "$D$DIR/static/"
 rsync -a --delete "$HERE/scripts/" "$D$DIR/scripts/"
