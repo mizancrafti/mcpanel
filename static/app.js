@@ -9,7 +9,7 @@ document.addEventListener('click', e => {
 window.addEventListener('unhandledrejection', e => alert('Error: ' + ((e.reason && e.reason.message) || e.reason)));
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const J = {'Content-Type': 'application/json'};
-let logTimer = null, cur = null, tab = 'console', es = null, path = '', ed = null, cfgPath = null;
+let logTimer = null, cur = null, tab = 'console', es = null, es2 = null, path = '', ed = null, cfgPath = null;
 const JSONX = ['json', 'json5', 'jsonc'];
 const SLUG = {console:'consola', logs:'logs', crashes:'crashes', files:'archivos', props:'propiedades', mods:'mods', players:'jugadores', fake:'cerrado'};
 const TAB_OF = Object.fromEntries(Object.entries(SLUG).map(([k, v]) => [v, k]));
@@ -61,6 +61,7 @@ function syncUrl(replace) {
 async function route() { // lee la URL y muestra el servidor y la pestaña que toquen
   const seg = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   if (es) { es.close(); es = null; }
+  if (es2) { es2.close(); es2 = null; }
   if (logTimer) { clearInterval(logTimer); logTimer = null; }
   if (!seg.length) { cur = null; document.title = 'MC Panel'; $('#main').innerHTML = '<p class="mut">Elige un servidor.</p>'; return refresh(); }
   const list = await api('/api/servers').catch(() => []);
@@ -77,6 +78,7 @@ function setTab(t) { tab = t; if (t !== 'files') path = ''; syncUrl(); render();
 
 function render() {
   if (es) { es.close(); es = null; }
+  if (es2) { es2.close(); es2 = null; }
   if (logTimer) { clearInterval(logTimer); logTimer = null; }
   ed = null;
   $('#main').innerHTML = `
@@ -463,12 +465,16 @@ function tabConsole() {
     <div class="bar" style="margin-top:8px"><input type="text" id="cmd" placeholder="comando (sin /), ej: say hola" style="flex:1" onkeydown="if(event.key==='Enter')sendCmd()">
     <button onclick="sendCmd()">Enviar</button><label class="mut"><input type="checkbox" id="auto" checked> auto-scroll</label></div>`;
   const log = $('#log');
-  es = new EventSource(`/api/servers/${cur}/logs/stream`);
-  es.onmessage = e => {
+  const show = e => {
     JSON.parse(e.data).forEach(l => log.insertAdjacentHTML('beforeend', esc(l) + '\n'));
     while (log.childNodes.length > 2000) log.removeChild(log.firstChild);
     if ($('#auto').checked) log.scrollTop = log.scrollHeight;
   };
+  es = new EventSource(`/api/servers/${cur}/logs/stream`);
+  es.onmessage = show;
+  // avisos del panel y de la cuenta atrás (tellraw): Minecraft no los pone en latest.log, van a panel.log
+  es2 = new EventSource(`/api/servers/${cur}/logs/stream?file=panel.log&history=0`);
+  es2.onmessage = show;
   return Promise.resolve();
 }
 async function sendCmd() {

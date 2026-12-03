@@ -32,7 +32,13 @@ RCON="${MC_RCON:-}"
 if [ -z "$RCON" ]; then
     for c in "$HERE/mc-rcon" /usr/local/bin/mc-rcon; do [ -x "$c" ] && { RCON="$c"; break; }; done
 fi
-rc() { "$RCON" -H "$HOST" -P "$PORT" -p "$PASS" "$@" > /dev/null || echo "[mc-stop] mc-rcon falló con: $*"; }
+rc() { "$RCON" -H "$HOST" -P "$PORT" -p "$PASS" "$@" > /dev/null || { echo "[mc-stop] mc-rcon falló con: $*"; return 1; }; }
+
+# Minecraft no deja el tellraw en latest.log: lo que se avisa se anota en logs/panel.log (se ve en el panel)
+plog() {
+    [ -d "$ROOT/$DIR/logs" ] || return 0
+    printf '[%s] [mc-stop/INFO]: %s\n' "$(date +%H:%M:%S)" "$(printf '%s' "$1" | sed 's/§.//g')" >> "$ROOT/$DIR/logs/panel.log" 2>/dev/null || true
+}
 
 if [ "$TEST" = 1 ]; then
     echo "== mc-stop.sh --test (no para el servidor) =="
@@ -67,7 +73,7 @@ echo "[mc-stop] cuenta atrás de $NAME iniciada (RCON $HOST:$PORT)"
 say() {
     local msg="${1//\\/\\\\}"       # escapar \ y " para el JSON
     msg="${msg//\"/\\\"}"
-    rc "tellraw @a {\"text\":\"$TAG $msg\"}"
+    rc "tellraw @a {\"text\":\"$TAG $msg\"}" && plog "$TAG $1"
 }
 
 MSG_30="${MC_MSG_30:-§c[$NAME] §cReiniciando el servidor en 30 segundos... §cPreparense!}"
