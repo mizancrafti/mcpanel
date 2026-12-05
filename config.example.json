@@ -12,6 +12,10 @@
   ],
   "max_upload_mb": 1024,
   "tps_interval": 30,
+  "update_check": true,
+  "allow_panel_update": true,
+  "update_repo": "mizancrafti/mcpanel",
+  "update_branch": "main",
   "say_tag": "[server]",
   "assets_jars": [],
   "fake_defaults": {

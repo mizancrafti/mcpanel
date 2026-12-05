@@ -931,4 +931,53 @@ async function fakeDiag() {
     ${d.error ? `<br><span class="err">${esc(d.error)}</span>` : ''}<br>Config guardada en: ${esc(d.data_dir)}`;
 }
 
+// ---------- versión instalada y aviso de actualizaciones (compara con GitHub; el botón lanza mcpanel-update)
+let updInfo = null;
+async function loadVersion() {
+  try { const v = await api('/api/version'); $('#ver').textContent = v.version ? 'v' + v.version.slice(0, 7) : 'versión ?'; } catch {}
+}
+async function checkUpdate(manual) {
+  try {
+    const d = await api('/api/update/check' + (manual ? '?force=1' : ''));
+    updInfo = d;
+    if (d.available) { if (manual || localStorage.getItem('mcp-upd-skip') !== d.latest) showUpdate(d); }
+    else if (manual) alert(d.error ? 'No pude consultar GitHub: ' + d.error : (d.reason || 'Ya tienes la última versión.'));
+  } catch (e) { if (manual) alert('Error: ' + e.message); }
+}
+function closeUpdate() { const o = $('#upd'); if (o) o.remove(); }
+function skipUpdate() { if (updInfo) localStorage.setItem('mcp-upd-skip', updInfo.latest); closeUpdate(); }
+function showUpdate(d) {
+  closeUpdate();
+  const notes = d.notes.map(n => `<div class="upd-n"><b>${esc(n.title)}</b> <span class="mut">${esc(n.sha)} · ${new Date(n.date).toLocaleDateString()}</span>${n.body ? `<div class="upd-b">${esc(n.body)}</div>` : ''}</div>`).join('');
+  document.body.insertAdjacentHTML('beforeend', `<div id="upd" class="ovl"><div class="upd-box">
+    <h3 style="margin:0 0 4px">Actualización disponible</h3>
+    <div class="mut">${esc(d.current.slice(0, 7))} → ${esc(d.latest.slice(0, 7))} · ${d.behind} cambio${d.behind === 1 ? '' : 's'}</div>
+    <h4 style="margin:12px 0 4px">Notas de la actualización</h4><div class="upd-notes">${notes}</div>
+    <pre id="upd-log" class="upd-log" hidden></pre>
+    <div class="bar" style="margin-top:12px">${d.updater ? '<button id="upd-go" onclick="applyUpdate()">Actualizar ahora</button>' : ''}<button id="upd-later" onclick="skipUpdate()">Más tarde</button></div>
+    ${d.updater ? '<p class="mut" style="font-size:12px;margin-bottom:0">Descarga el último commit y ejecuta update.sh. El panel se reinicia un momento (los servidores de Minecraft no se tocan).</p>'
+      : '<p class="mut" style="margin-bottom:0">El actualizador aún no está instalado: en el portátil, desde tu clon, ejecuta <code>git pull &amp;&amp; sudo ./update.sh</code> (solo esta vez; después te saldrá el botón).</p>'}
+  </div></div>`);
+}
+async function applyUpdate() {
+  const go = $('#upd-go'), log = $('#upd-log'); go.disabled = true; go.textContent = 'Actualizando...'; $('#upd-later').hidden = true; log.hidden = false; log.textContent = 'Lanzando el actualizador...';
+  const fail = msg => { log.textContent += '\n' + msg; go.disabled = false; go.textContent = 'Reintentar'; $('#upd-later').hidden = false; };
+  try { await api('/api/update/apply', {method: 'POST'}); } catch (e) { return fail('Error: ' + e.message); }
+  const t0 = Date.now(), target = updInfo.latest;
+  const poll = async () => {
+    try {
+      const s = await api('/api/update/status');
+      if (s.log) { log.textContent = s.log; log.scrollTop = log.scrollHeight; }
+      if (s.version === target) { log.textContent += '\nListo. Recargando...'; setTimeout(() => location.reload(), 1200); return; }
+      if (/ERROR/.test(s.log || '')) return fail('La actualización ha fallado: revisa el registro de arriba.');
+    } catch { /* el panel se está reiniciando */ }
+    if (Date.now() - t0 > 240000) return fail('Tarda demasiado: en el servidor mira «journalctl -u mcpanel-update».');
+    setTimeout(poll, 2000);
+  };
+  setTimeout(poll, 2500);
+}
+
 route();
+loadVersion();
+setTimeout(checkUpdate, 1500);
+setInterval(checkUpdate, 30 * 60 * 1000);

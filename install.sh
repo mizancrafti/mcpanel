@@ -172,6 +172,22 @@ for f in mc-rcon mc-stop.sh mc-prestart.sh; do
 done
 install -m 755 "$HERE"/scripts/mc-rcon "$HERE"/scripts/mc-stop.sh "$HERE"/scripts/mc-prestart.sh "$D/usr/local/bin/"
 
+say "instalando el actualizador (botón «Actualizar» del panel) y la versión instalada"
+sed -e "s|@DIR@|$DIR|g" -e "s|@REPO@|${MCPANEL_REPO:-mizancrafti/mcpanel}|g" -e "s|@BRANCH@|${MCPANEL_BRANCH:-main}|g" \
+    "$HERE/scripts/mcpanel-update" > "$D/usr/local/bin/mcpanel-update"
+chmod 755 "$D/usr/local/bin/mcpanel-update"
+upd_tmp="$(mktemp)"
+printf '# Generado por MC Panel: el botón «Actualizar» del panel solo puede lanzar este script\n%s ALL=(root) NOPASSWD: /usr/local/bin/mcpanel-update\n' "$RUN_USER" > "$upd_tmp"
+if [ -z "$DESTDIR" ] && command -v visudo >/dev/null; then
+    visudo -cf "$upd_tmp" >/dev/null || { rm -f "$upd_tmp"; die "el sudoers del actualizador no es válido"; }
+fi
+install -d "$D/etc/sudoers.d"
+install -m 440 "$upd_tmp" "$D/etc/sudoers.d/mcpanel-update"; rm -f "$upd_tmp"
+# versión instalada = commit del clon desde el que se instala (el panel la compara con GitHub)
+if ver="$(git -c safe.directory="$HERE" -C "$HERE" rev-parse HEAD 2>/dev/null)" && [ -n "$ver" ]; then
+    printf '%s\n' "$ver" > "$D$DIR/VERSION"
+fi
+
 # ---------------------------------------------------------------- systemd
 install -d "$D/etc/systemd/system"
 if [ ! -f "$UNIT_FILE" ] || [ "$USER_SET" -eq 1 ] || [ "$DIR_SET" -eq 1 ]; then

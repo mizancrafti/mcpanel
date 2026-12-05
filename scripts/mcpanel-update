@@ -1,0 +1,32 @@
+#!/bin/bash
+# Actualiza MC Panel a la última versión de GitHub. Lo lanza el botón «Actualizar» del panel (vía sudo, ver
+# /etc/sudoers.d/mcpanel-update); también se puede ejecutar a mano:  sudo /usr/local/bin/mcpanel-update
+# Descarga el último commit en /var/cache/mcpanel-src y ejecuta su update.sh. El registro queda en @DIR@/data/update.log
+set -uo pipefail
+DIR="@DIR@"; REPO="@REPO@"; BRANCH="@BRANCH@"; SRC=/var/cache/mcpanel-src
+LOG="$DIR/data/update.log"
+
+# update.sh reinicia el panel, que es quien nos ha llamado: hay que correr fuera de su servicio (unidad propia de systemd)
+if [ -z "${MCPANEL_UPDATER:-}" ]; then
+    exec systemd-run --quiet --unit=mcpanel-update --collect --no-block --setenv=MCPANEL_UPDATER=1 "$0"
+fi
+
+mkdir -p "$(dirname "$LOG")"; : > "$LOG"; chmod 644 "$LOG"
+exec >>"$LOG" 2>&1
+say() { echo "[$(date +%H:%M:%S)] $*"; }
+trap 'say "ERROR: la actualización ha fallado (mira este registro o: journalctl -u mcpanel-update)"' ERR
+set -e
+
+command -v git >/dev/null || { say "ERROR: falta git (instálalo: pacman -S git / apt install git)"; exit 1; }
+if [ ! -d "$SRC/.git" ]; then
+    say "descargando https://github.com/$REPO"
+    rm -rf "$SRC"; git clone --quiet --branch "$BRANCH" "https://github.com/$REPO" "$SRC"
+fi
+cd "$SRC"
+say "buscando la última versión ($BRANCH)"
+git fetch --quiet origin "$BRANCH"
+git reset --hard --quiet "origin/$BRANCH"
+chmod +x install.sh update.sh scripts/* 2>/dev/null || true
+say "versión $(git rev-parse --short HEAD): $(git log -1 --format=%s)"
+./update.sh --dir "$DIR"
+say "actualización completada"

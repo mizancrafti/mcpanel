@@ -1578,6 +1578,120 @@ def discord_send(name):
     return (jsonify(ok=True, message=msg) if ok else (jsonify(error=msg), 502))
 
 
+# ================================================================ versión y actualizaciones desde la web
+# La versión instalada es el commit de Git del que se instaló (install.sh escribe VERSION). El panel la compara con la rama
+# de GitHub y, si hay cambios, enseña sus notas (mensajes de commit). El botón «Actualizar» lanza /usr/local/bin/mcpanel-update
+# (como root, vía sudoers), que descarga el último commit y ejecuta update.sh.
+UPDATE_REPO = CFG.get("update_repo", "mizancrafti/mcpanel")
+UPDATE_BRANCH = CFG.get("update_branch", "main")
+UPDATER = Path("/usr/local/bin/mcpanel-update")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def local_version():
+    try:
+        v = (BASE_DIR / "VERSION").read_text().strip().lower()
+        if SHA_RE.match(v):
+            return v
+    except OSError:
+        pass
+    try:  # instalación hecha desde un clon (sin VERSION): leer .git a mano, sin ejecutar git
+        g = BASE_DIR / ".git"
+        head = (g / "HEAD").read_text().strip()
+        if SHA_RE.match(head):
+            return head
+        ref = head.split(" ", 1)[1]
+        if (g / ref).is_file():
+            return (g / ref).read_text().strip()
+        for line in (g / "packed-refs").read_text().splitlines():
+            if line.endswith(" " + ref):
+                return line.split()[0]
+    except (OSError, IndexError):
+        pass
+    return None
+
+
+def gh_api(path):
+    req = urllib.request.Request("https://api.github.com" + path, headers={"User-Agent": "mcpanel-update-check", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+
+
+def split_msg(msg):
+    title, _, body = (msg or "").partition("\n")
+    return title.strip(), body.strip()
+
+
+_upd_cache = {"t": 0, "v": None, "data": None}
+
+
+@app.get("/api/version")
+def version():
+    return jsonify(version=local_version(), updater=UPDATER.exists() and CFG.get("allow_panel_update", True))
+
+
+@app.get("/api/update/check")
+def update_check():
+    cur = local_version()
+    if not CFG.get("update_check", True):
+        return jsonify(current=cur, available=False, disabled=True)
+    c = _upd_cache
+    if not request.args.get("force") and c["data"] and c["v"] == cur and time.time() - c["t"] < 600:
+        return jsonify(c["data"])
+    data = {"current": cur, "available": False, "updater": UPDATER.exists() and CFG.get("allow_panel_update", True)}
+    try:
+        code, latest = gh_api(f"/repos/{UPDATE_REPO}/commits/{UPDATE_BRANCH}")
+        if code != 200:
+            raise RuntimeError(f"GitHub respondió {code}")
+        data["latest"] = latest["sha"]
+        if not cur:
+            data["reason"] = "No sé qué versión tienes instalada: actualiza una vez con sudo ./update.sh y a partir de ahí te aviso."
+        elif cur == latest["sha"]:
+            pass
+        else:
+            code, cmp_ = gh_api(f"/repos/{UPDATE_REPO}/compare/{cur}...{latest['sha']}")
+            if code == 404:
+                data["reason"] = "Tu versión no está en GitHub (¿cambios sin subir?): no puedo comparar."
+            elif code == 200 and cmp_.get("status") in ("ahead", "diverged"):
+                notes = []
+                for cm in reversed(cmp_.get("commits", [])[-20:]):
+                    t, b = split_msg(cm["commit"]["message"])
+                    notes.append({"sha": cm["sha"][:7], "title": t, "body": b, "date": cm["commit"]["author"]["date"]})
+                data.update(available=True, behind=cmp_.get("ahead_by", len(notes)), notes=notes)
+    except Exception as e:
+        data["error"] = str(e)
+    if "error" not in data:
+        c.update(t=time.time(), v=cur, data=data)
+    return jsonify(data)
+
+
+@app.post("/api/update/apply")
+def update_apply():
+    if not CFG.get("allow_panel_update", True):
+        return jsonify(error="la actualización desde el panel está desactivada (allow_panel_update)"), 403
+    if not UPDATER.exists():
+        return jsonify(error="falta el actualizador: ejecuta una vez sudo ./update.sh desde tu clon (lo instala)"), 400
+    try:
+        r = subprocess.run(["sudo", "-n", str(UPDATER)], capture_output=True, text=True, timeout=20)
+    except Exception as e:
+        return jsonify(error=str(e)), 500
+    if r.returncode != 0:
+        return jsonify(error=(r.stderr or r.stdout or "no se pudo lanzar el actualizador").strip()[-400:]), 500
+    return jsonify(ok=True)
+
+
+@app.get("/api/update/status")
+def update_status():
+    try:
+        log = (BASE_DIR / "data" / "update.log").read_text(encoding="utf-8", errors="replace")[-3000:]
+    except OSError:
+        log = ""
+    return jsonify(version=local_version(), log=log)
+
+
 # ================================================================ logs (SSE)
 def sse(obj):
     return "data: " + json.dumps(obj) + "\n\n"
