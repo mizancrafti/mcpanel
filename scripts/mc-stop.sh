@@ -76,9 +76,9 @@ say() {
     rc "tellraw @a {\"text\":\"$TAG $msg\"}" && plog "$TAG $1"
 }
 
-MSG_30="${MC_MSG_30:-§cReiniciando el servidor en 30 segundos... §cPreparense!}"
-MSG_10="${MC_MSG_10:-§cReiniciando en 10 segundos... §cApurate!}"
-MSG_5="${MC_MSG_5:-§cReiniciando en 5 segundos... §cAhora!}"
+MSG_30="${MC_MSG_30:-§cReiniciando en 30 segundos...}"
+MSG_10="${MC_MSG_10:-§cReiniciando en 10 segundos...}"
+MSG_5="${MC_MSG_5:-§cReiniciando en 5 segundos...}"
 MSG_CLOSE="${MC_MSG_CLOSE:-§aCerrando servidor...}"
 
 say "$MSG_30"
