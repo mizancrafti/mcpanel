@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Panel web para gestionar servidores de Minecraft (systemd + RCON). Sin login."""
 import base64
+import hashlib
 import ipaddress
 import gzip
 from collections import deque
@@ -1256,11 +1257,12 @@ DFIELDS = [  # id, etiqueta, activado, en línea
     ("mspt", "MSPT", False, True), ("gamemode", "Modo de juego", False, True), ("difficulty", "Dificultad", False, True),
     ("world", "Mundo", False, True), ("motd", "MOTD", False, False),
 ]
+DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━━━"
 DISCORD_DEFAULT = {
     "enabled": False, "mode": "bot", "channel_id": "", "interval": 60,
     "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922",
     "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
-    "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
+    "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
     "tps_command": "", "webhook_name": "", "webhook_avatar": "",
 }
 _dlock = threading.RLock()
@@ -1306,6 +1308,8 @@ def dsan(inp, base=None):
             out[k] = str(v)[:2000]
     if out["mode"] not in ("bot", "webhook"):
         out["mode"] = "bot"
+    if out["thumbnail_mode"] not in ("server", "url", "none"):
+        out["thumbnail_mode"] = "server"
     out["channel_id"] = re.sub(r"\D", "", out["channel_id"])[:25]
     for k in ("color_on", "color_off", "color_starting"):
         if not re.match(r"^#[0-9a-fA-F]{6}$", out[k]):
@@ -1320,12 +1324,14 @@ def dsan(inp, base=None):
         if not isinstance(f, dict):
             continue
         fid = str(f.get("id", ""))
-        if fid in seen or not (fid in known or re.match(r"^custom\d+$", fid)) or len(fields) >= 25:
+        if fid in seen or not (fid in known or re.match(r"^(custom|divider)\d+$", fid)) or len(fields) >= 25:
             continue
         seen.add(fid)
         e = {"id": fid, "on": bool(f.get("on")), "label": str(f.get("label", ""))[:256], "inline": bool(f.get("inline"))}
         if fid.startswith("custom"):
             e["value"] = str(f.get("value", ""))[:1024]
+        elif fid.startswith("divider"):
+            e["value"] = str(f.get("value", ""))[:200] or DIVIDER
         fields.append(e)
     for fid, label, on, inline in DFIELDS:
         if fid not in seen:
@@ -1346,7 +1352,18 @@ def fmt_dur(s):
     return (f"{s // 86400}d {s % 86400 // 3600}h" if s >= 86400 else f"{s // 3600}h {s % 3600 // 60}m" if s >= 3600 else f"{s // 60}m")
 
 
-def build_embed(name, cfg, st):
+def server_icon(name):
+    """Bytes de server-icon.png del servidor (o None)."""
+    f = ROOT / name / "server-icon.png"
+    try:
+        if f.is_file() and f.stat().st_size < 8 * 1024 * 1024:
+            return f.read_bytes()
+    except OSError:
+        pass
+    return None
+
+
+def build_embed(name, cfg, st, icon=False):
     off = cfg["offline_text"] or "—"
     on = st["key"] == "on"
     p = st["props"]
@@ -1373,13 +1390,18 @@ def build_embed(name, cfg, st):
     for f in cfg["fields"]:
         if not f["on"]:
             continue
+        if f["id"].startswith("divider"):  # Discord no tiene divisor: un campo sin título con una línea de caracteres
+            fields.append({"name": "\u200b", "value": (f.get("value") or DIVIDER)[:200], "inline": False})
+            continue
         val = fill(f.get("value", "")) if f["id"].startswith("custom") else v.get(f["id"], "")
         if f["label"].strip() and str(val).strip():
             fields.append({"name": f["label"][:256], "value": str(val)[:1024], "inline": f["inline"]})
     e = {"title": fill(cfg["title"])[:256] or name, "color": int(cfg["color_" + st["key"]][1:], 16), "fields": fields}
     if fill(cfg["description"]).strip():
         e["description"] = fill(cfg["description"])[:4000]
-    if cfg["thumbnail"]:
+    if cfg["thumbnail_mode"] == "server" and icon:
+        e["thumbnail"] = {"url": "attachment://server-icon.png"}  # se sube como archivo adjunto
+    elif cfg["thumbnail_mode"] == "url" and cfg["thumbnail"]:
         e["thumbnail"] = {"url": cfg["thumbnail"]}
     if cfg["image"]:
         e["image"] = {"url": cfg["image"]}
@@ -1390,11 +1412,18 @@ def build_embed(name, cfg, st):
     return e
 
 
-def discord_req(method, url, token, body=None):
+def discord_req(method, url, token, body=None, files=None):
     headers = {"Content-Type": "application/json", "User-Agent": DISCORD_UA}
     if token:
         headers["Authorization"] = "Bot " + token
     data = json.dumps(body).encode() if body is not None else None
+    if files:  # multipart: payload_json + archivos adjuntos (files = [(nombre, bytes, tipo)])
+        bd = "----mcpanel" + os.urandom(8).hex()
+        parts = [f'--{bd}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n'.encode(), data, b"\r\n"]
+        for i, (fn, raw, mime) in enumerate(files):
+            parts += [f'--{bd}\r\nContent-Disposition: form-data; name="files[{i}]"; filename="{fn}"\r\nContent-Type: {mime}\r\n\r\n'.encode(), raw, b"\r\n"]
+        parts.append(f"--{bd}--\r\n".encode())
+        data, headers["Content-Type"] = b"".join(parts), f"multipart/form-data; boundary={bd}"
     for attempt in range(2):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method=method), timeout=10) as r:
@@ -1428,20 +1457,29 @@ def discord_push(name, force_new=False, cfg=None):
             tok = token
         wanted = {f["id"] for f in cfg["fields"] if f["on"]}
         st = collect_stats(name, wanted, cfg["tps_command"])
-        payload = {"embeds": [build_embed(name, cfg, st)], "allowed_mentions": {"parse": []}}
+        icon = server_icon(name) if cfg["thumbnail_mode"] == "server" else None
+        ihash = hashlib.md5(icon).hexdigest() if icon else None
+        payload = {"embeds": [build_embed(name, cfg, st, bool(icon))], "allowed_mentions": {"parse": []}}
+        files = [("server-icon.png", icon, "image/png")] if icon else None
+        if files:
+            payload["attachments"] = [{"id": 0, "filename": "server-icon.png"}]
         edit_url = (f"{base}/messages/{mid}" if cfg["mode"] == "webhook" else f"{base}/{mid}") if mid else None
         if mid and force_new:
             discord_req("DELETE", edit_url, tok)
             mid = None
         code, j = (None, {})
         if mid:
-            code, j = discord_req("PATCH", edit_url, tok, payload)
+            if ihash and rec.get("icon_hash") == ihash:  # el icono no ha cambiado: se conserva el adjunto que ya tiene
+                payload.pop("attachments", None)
+                code, j = discord_req("PATCH", edit_url, tok, payload)
+            else:
+                code, j = discord_req("PATCH", edit_url, tok, payload, files)
             if code == 404:  # el mensaje se borró a mano: se crea otro
                 mid = None
         if not mid:
             if cfg["mode"] == "webhook":
                 payload.update({k: v for k, v in (("username", cfg["webhook_name"]), ("avatar_url", cfg["webhook_avatar"])) if v})
-            code, j = discord_req("POST", base + ("?wait=true" if cfg["mode"] == "webhook" else ""), tok, payload)
+            code, j = discord_req("POST", base + ("?wait=true" if cfg["mode"] == "webhook" else ""), tok, payload, files)
             if code in (200, 201) and j.get("id"):
                 mid = j["id"]
         if code not in (200, 201):
@@ -1449,7 +1487,7 @@ def discord_push(name, force_new=False, cfg=None):
             if code == 403 or code == 401:
                 msg += " (revisa el token y que el bot esté en el servidor con permiso de ver el canal, enviar mensajes e insertar enlaces)"
             raise RuntimeError(msg)
-        dmutate(name, message_id=mid, last_error=None, last_ok=int(time.time()))
+        dmutate(name, message_id=mid, icon_hash=ihash, last_error=None, last_ok=int(time.time()))
         return True, "Mensaje actualizado"
     except Exception as e:
         dmutate(name, last_error=str(e), last_try=int(time.time()))
@@ -1526,7 +1564,11 @@ def discord_preview(name):
     else:
         st = collect_stats(name, {"playerlist", "tps", "mspt"}, cfg["tps_command"])
         _prev_cache[name] = (time.time(), st)
-    return jsonify(embed=build_embed(name, cfg, st), rcon_error=st.get("rcon_error"))
+    has_icon = cfg["thumbnail_mode"] == "server" and server_icon(name) is not None
+    e = build_embed(name, cfg, st, has_icon)
+    if has_icon:
+        e["thumbnail"] = {"url": f"/api/servers/{name}/fs/download?path=server-icon.png"}
+    return jsonify(embed=e, rcon_error=st.get("rcon_error"), has_icon=server_icon(name) is not None)
 
 
 @app.post("/api/servers/<name>/discord/send")

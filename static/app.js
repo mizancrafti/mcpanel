@@ -799,7 +799,13 @@ function dcEmbedHtml(e) {
     ${e.image ? `<img class="dce-im" src="${esc(e.image.url)}" alt="">` : ''}
     ${e.footer || e.timestamp ? `<div class="dce-ft">${esc((e.footer && e.footer.text) || '')}${e.footer && e.timestamp ? ' • ' : ''}${e.timestamp ? new Date(e.timestamp).toLocaleString() : ''}</div>` : ''}</div>`;
 }
+const DC_DIVS = ['━━━━━━━━━━━━━━━━━━━━━━━━', '──────────────────────────', '═══════════════════════', '▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬', '· · · · · · · · · · · · · ·', '✦ ✦ ✦ ✦ ✦ ✦ ✦ ✦', '⋆｡°✩ ━━━━━━━━ ✩°｡⋆'];
 function dcRowHtml(f) {
+  if (f.id.startsWith('divider')) return `<div class="prow dcf" data-id="${esc(f.id)}"><label style="width:200px">Divisor</label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <input type="checkbox" class="f-on" ${f.on ? 'checked' : ''} title="Mostrar">
+    <input type="text" class="f-value" value="${esc(f.value || DC_DIVS[0])}" style="width:260px" title="Línea del divisor (escribe la tuya)">
+    <select onchange="if(this.value){this.closest('.dcf').querySelector('.f-value').value=this.value;this.selectedIndex=0;dcPreviewSoon()}"><option value="">estilo…</option>${DC_DIVS.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>
+    <span class="al"><button type="button" onclick="dcMove(this,-1)" title="Subir">↑</button><button type="button" onclick="dcMove(this,1)" title="Bajar">↓</button><button type="button" onclick="dcDel(this)" title="Quitar">✕</button></span></div></div>`;
   const custom = f.id.startsWith('custom');
   return `<div class="prow dcf" data-id="${esc(f.id)}"><label style="width:200px">${custom ? 'Campo personalizado' : esc(DC_NAMES[f.id] || f.id)}</label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
     <input type="checkbox" class="f-on" ${f.on ? 'checked' : ''} title="Mostrar">
@@ -810,6 +816,10 @@ function dcRowHtml(f) {
 }
 function dcMove(b, d) { const r = b.closest('.dcf'), o = d < 0 ? r.previousElementSibling : r.nextElementSibling; if (!o) return; d < 0 ? r.parentNode.insertBefore(r, o) : r.parentNode.insertBefore(o, r); dcPreviewSoon(); }
 function dcDel(b) { b.closest('.dcf').remove(); dcPreviewSoon(); }
+function dcAddDiv() {
+  const used = [...document.querySelectorAll('.dcf')].map(r => r.dataset.id); let n = 1; while (used.includes('divider' + n)) n++;
+  $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: 'divider' + n, on: true, value: DC_DIVS[0]})); dcPreviewSoon();
+}
 function dcAdd() {
   const used = [...document.querySelectorAll('.dcf')].map(r => r.dataset.id); let n = 1; while (used.includes('custom' + n)) n++;
   $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: 'custom' + n, on: true, label: '', value: '', inline: true})); dcPreviewSoon();
@@ -819,17 +829,17 @@ function dcCollect() {
   const cfg = {enabled: c('enabled'), mode: v('mode'), channel_id: v('channel_id'), interval: +v('interval') || 60,
     title: v('title'), description: v('description'), color_on: v('color_on'), color_off: v('color_off'), color_starting: v('color_starting'),
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
-    thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
+    thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
     offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar: v('webhook_avatar')};
-  cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, label: r.querySelector('.f-label').value,
-    inline: r.querySelector('.f-inline').checked, ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {})}));
+  cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, label: r.querySelector('.f-label') ? r.querySelector('.f-label').value : '',
+    inline: r.querySelector('.f-inline') ? r.querySelector('.f-inline').checked : false, ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {})}));
   return cfg;
 }
 async function dcPreview() {
   if (!$('#dc-pv')) return;
   try {
     const r = await api(`/api/servers/${cur}/discord/preview`, {method:'POST', headers:J, body:JSON.stringify({cfg: dcCollect()})});
-    if ($('#dc-pv')) { $('#dc-pv').innerHTML = dcEmbedHtml(r.embed); $('#dc-pvn').textContent = r.rcon_error ? 'RCON: ' + r.rcon_error + ' (TPS y lista de jugadores no disponibles)' : ''; }
+    if ($('#dc-pv')) { $('#dc-pv').innerHTML = dcEmbedHtml(r.embed); $('#dc-pvn').textContent = (r.rcon_error ? 'RCON: ' + r.rcon_error + ' (TPS y lista de jugadores no disponibles). ' : '') + (!r.has_icon && $('#dc-thumbnail_mode').value === 'server' ? 'No hay server-icon.png en la carpeta del servidor: no se mostrará miniatura.' : ''); }
   } catch (e) { if ($('#dc-pv')) $('#dc-pv').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 function dcPreviewSoon() { clearTimeout(dcT); dcT = setTimeout(dcPreview, 500); }
@@ -867,13 +877,14 @@ async function tabDiscord() {
     <div class="prow"><label>Descripción<small>Marcadores: ${d.placeholders.map(p => '{' + p + '}').join(' ')}</small></label><div class="f"><textarea id="dc-description" class="mini" style="max-width:420px">${esc(c.description)}</textarea></div></div>
     ${col('color_on', 'Color (encendido)', c.color_on)}${col('color_starting', 'Color (iniciando)', c.color_starting)}${col('color_off', 'Color (apagado)', c.color_off)}
     ${t('status_on', 'Texto «encendido»', c.status_on, '', 240)}${t('status_starting', 'Texto «iniciando»', c.status_starting, '', 240)}${t('status_off', 'Texto «apagado»', c.status_off, '', 240)}
-    ${t('thumbnail', 'Miniatura (URL de imagen)', c.thumbnail, 'https://...')}${t('image', 'Imagen grande (URL)', c.image, 'https://...')}
+    <div class="prow"><label>Miniatura<small>«Icono del servidor» sube el server-icon.png de la carpeta del servidor (64×64) y se actualiza solo si lo cambias.</small></label><div class="f"><select id="dc-thumbnail_mode"><option value="server" ${c.thumbnail_mode === 'server' ? 'selected' : ''}>Icono del servidor</option><option value="url" ${c.thumbnail_mode === 'url' ? 'selected' : ''}>URL de una imagen</option><option value="none" ${c.thumbnail_mode === 'none' ? 'selected' : ''}>Ninguna</option></select></div></div>
+    ${t('thumbnail', 'URL de la miniatura<small>Solo si eliges «URL de una imagen»</small>', c.thumbnail, 'https://...')}${t('image', 'Imagen grande (URL)', c.image, 'https://...')}
     ${t('footer', 'Pie', c.footer, 'MC Panel')}${ck('timestamp', 'Mostrar hora de la actualización', c.timestamp)}
     ${t('address', 'IP / dirección a mostrar', c.address, 'mc.midominio.com', 240)}${t('offline_text', 'Texto de los datos con el servidor apagado', c.offline_text, '—', 120)}
     ${t('tps_command', 'Comando de TPS<small>Vacío = automático (forge tps, neoforge tps, tps, tick query). Fabric solo tiene TPS con un mod como Carpet.</small>', c.tps_command, 'auto', 200)}
     <h4>Campos (marca, renombra y ordena)</h4>
     <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
-    <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button></div>
+    <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
     <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>
   </div>
   <div class="rr dcpv"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4><div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div></div>`;
