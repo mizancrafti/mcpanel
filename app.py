@@ -1262,6 +1262,7 @@ DISCORD_DEFAULT = {
     "enabled": False, "mode": "bot", "channel_id": "", "interval": 60,
     "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922",
     "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
+    "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False,
     "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
     "tps_command": "", "webhook_name": "", "webhook_avatar": "",
 }
@@ -1327,7 +1328,7 @@ def dsan(inp, base=None):
         if fid in seen or not (fid in known or re.match(r"^(custom|divider)\d+$", fid)) or len(fields) >= 25:
             continue
         seen.add(fid)
-        e = {"id": fid, "on": bool(f.get("on")), "label": str(f.get("label", ""))[:256], "inline": bool(f.get("inline"))}
+        e = {"id": fid, "on": bool(f.get("on")), "label": str(f.get("label", ""))[:256], "inline": bool(f.get("inline")), "off": bool(f.get("off"))}
         if fid.startswith("custom"):
             e["value"] = str(f.get("value", ""))[:1024]
         elif fid.startswith("divider"):
@@ -1335,7 +1336,7 @@ def dsan(inp, base=None):
         fields.append(e)
     for fid, label, on, inline in DFIELDS:
         if fid not in seen:
-            fields.append({"id": fid, "on": on, "label": label, "inline": inline})
+            fields.append({"id": fid, "on": on, "label": label, "inline": inline, "off": False})
     out["fields"] = fields[:25]
     return out
 
@@ -1366,6 +1367,7 @@ def server_icon(name):
 def build_embed(name, cfg, st, icon=False):
     off = cfg["offline_text"] or "—"
     on = st["key"] == "on"
+    closed = st["key"] == "off"
     p = st["props"]
     v = {
         "status": cfg["status_" + st["key"]],
@@ -1388,7 +1390,7 @@ def build_embed(name, cfg, st, icon=False):
     fill = lambda t: re.sub(r"\{(\w+)\}", lambda m: str(ctx.get(m.group(1), m.group(0))), t or "")
     fields = []
     for f in cfg["fields"]:
-        if not f["on"]:
+        if not f["on"] or (closed and not f.get("off")):  # con el servidor cerrado solo salen los campos marcados
             continue
         if f["id"].startswith("divider"):  # Discord no tiene divisor: un campo sin título con una línea de caracteres
             fields.append({"name": "\u200b", "value": (f.get("value") or DIVIDER)[:200], "inline": False})
@@ -1397,13 +1399,15 @@ def build_embed(name, cfg, st, icon=False):
         if f["label"].strip() and str(val).strip():
             fields.append({"name": f["label"][:256], "value": str(val)[:1024], "inline": f["inline"]})
     e = {"title": fill(cfg["title"])[:256] or name, "color": int(cfg["color_" + st["key"]][1:], 16), "fields": fields}
-    if fill(cfg["description"]).strip():
-        e["description"] = fill(cfg["description"])[:4000]
-    if cfg["thumbnail_mode"] == "server" and icon:
+    desc = fill(cfg["closed_text"] if closed else cfg["description"])
+    if desc.strip():
+        e["description"] = desc[:4000]
+    media = (not closed) or cfg["closed_media"]
+    if media and cfg["thumbnail_mode"] == "server" and icon:
         e["thumbnail"] = {"url": "attachment://server-icon.png"}  # se sube como archivo adjunto
-    elif cfg["thumbnail_mode"] == "url" and cfg["thumbnail"]:
+    elif media and cfg["thumbnail_mode"] == "url" and cfg["thumbnail"]:
         e["thumbnail"] = {"url": cfg["thumbnail"]}
-    if cfg["image"]:
+    if media and cfg["image"]:
         e["image"] = {"url": cfg["image"]}
     if cfg["footer"].strip():
         e["footer"] = {"text": fill(cfg["footer"])[:2048]}
@@ -1457,12 +1461,14 @@ def discord_push(name, force_new=False, cfg=None):
             tok = token
         wanted = {f["id"] for f in cfg["fields"] if f["on"]}
         st = collect_stats(name, wanted, cfg["tps_command"])
-        icon = server_icon(name) if cfg["thumbnail_mode"] == "server" else None
+        icon = server_icon(name) if cfg["thumbnail_mode"] == "server" and (st["key"] != "off" or cfg["closed_media"]) else None
         ihash = hashlib.md5(icon).hexdigest() if icon else None
         payload = {"embeds": [build_embed(name, cfg, st, bool(icon))], "allowed_mentions": {"parse": []}}
         files = [("server-icon.png", icon, "image/png")] if icon else None
         if files:
             payload["attachments"] = [{"id": 0, "filename": "server-icon.png"}]
+        elif rec.get("icon_hash"):
+            payload["attachments"] = []  # ya no se usa el icono (p. ej. servidor cerrado): se quita el adjunto del mensaje
         edit_url = (f"{base}/messages/{mid}" if cfg["mode"] == "webhook" else f"{base}/{mid}") if mid else None
         if mid and force_new:
             discord_req("DELETE", edit_url, tok)
@@ -1564,11 +1570,15 @@ def discord_preview(name):
     else:
         st = collect_stats(name, {"playerlist", "tps", "mspt"}, cfg["tps_command"])
         _prev_cache[name] = (time.time(), st)
-    has_icon = cfg["thumbnail_mode"] == "server" and server_icon(name) is not None
+    force = (request.json or {}).get("as")
+    if force in ("off", "starting"):  # ver cómo quedaría con el servidor cerrado / iniciando
+        st = {**st, "key": force, "online": None, "names": [], "tps": None, "mspt": None, "rss": None, "cpu": None,
+              "uptime": None, "version": None, "motd": None}
+    has_icon = cfg["thumbnail_mode"] == "server" and server_icon(name) is not None and (st["key"] != "off" or cfg["closed_media"])
     e = build_embed(name, cfg, st, has_icon)
     if has_icon:
         e["thumbnail"] = {"url": f"/api/servers/{name}/fs/download?path=server-icon.png"}
-    return jsonify(embed=e, rcon_error=st.get("rcon_error"), has_icon=server_icon(name) is not None)
+    return jsonify(embed=e, rcon_error=st.get("rcon_error"), has_icon=server_icon(name) is not None, view=st["key"])
 
 
 @app.post("/api/servers/<name>/discord/send")

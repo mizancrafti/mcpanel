@@ -792,8 +792,11 @@ async function showPlayer(u) {
 // ---------- servidor «cerrado»
 // ---------- Discord: un embed con el estado del servidor que el bot EDITA (no manda uno nuevo cada vez)
 const DC_NAMES = {status:'Estado', players:'Jugadores', playerlist:'Lista de jugadores', tps:'TPS', mspt:'MSPT', cpu:'CPU', ram:'RAM', uptime:'Tiempo activo', version:'Versión', address:'IP / dirección', gamemode:'Modo de juego', difficulty:'Dificultad', world:'Mundo', motd:'MOTD'};
-let dcT = null;
-function dcMd(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`(.+?)`/g, '<code>$1</code>').replace(/\n/g, '<br>'); }
+let dcT = null, dcView = '';
+function dcInline(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`(.+?)`/g, '<code>$1</code>'); }
+function dcMd(t) {  // markdown mínimo de Discord: títulos #, negrita, cursiva, código
+  return String(t).split('\n').map(l => { const h = /^(#{1,3}) (.+)$/.exec(l); return h ? `<div class="dce-h${h[1].length}">${dcInline(h[2])}</div>` : dcInline(l); }).join('<br>').replace(/<\/div><br>/g, '</div>');
+}
 function dcEmbedHtml(e) {
   const col = '#' + (e.color || 0).toString(16).padStart(6, '0');
   return `<div class="dce" style="border-left-color:${col}"><div class="dce-in"><div class="dce-main">
@@ -805,48 +808,52 @@ function dcEmbedHtml(e) {
 }
 const DC_DIVS = ['━━━━━━━━━━━━━━━━━━━━━━━━', '──────────────────────────', '═══════════════════════', '▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬', '· · · · · · · · · · · · · ·', '✦ ✦ ✦ ✦ ✦ ✦ ✦ ✦', '⋆｡°✩ ━━━━━━━━ ✩°｡⋆'];
 function dcRowHtml(f) {
-  if (f.id.startsWith('divider')) return `<div class="prow dcf" data-id="${esc(f.id)}"><label style="width:200px">Divisor</label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+  const custom = f.id.startsWith('custom'), div = f.id.startsWith('divider');
+  const offBox = `<label class="mut" title="Si está marcado, este campo se sigue mostrando cuando el servidor está cerrado"><input type="checkbox" class="f-off" ${f.off ? 'checked' : ''}> visible cerrado</label>`;
+  const arrows = `<span class="al"><button type="button" onclick="dcMove(this,-1)" title="Subir">↑</button><button type="button" onclick="dcMove(this,1)" title="Bajar">↓</button>${custom || div ? '<button type="button" onclick="dcDel(this)" title="Quitar">✕</button>' : ''}</span>`;
+  if (div) return `<div class="prow dcf" data-id="${esc(f.id)}"><label style="width:200px">Divisor</label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
     <input type="checkbox" class="f-on" ${f.on ? 'checked' : ''} title="Mostrar">
     <input type="text" class="f-value" value="${esc(f.value || DC_DIVS[0])}" style="width:260px" title="Línea del divisor (escribe la tuya)">
     <select onchange="if(this.value){this.closest('.dcf').querySelector('.f-value').value=this.value;this.selectedIndex=0;dcPreviewSoon()}"><option value="">estilo…</option>${DC_DIVS.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>
-    <span class="al"><button type="button" onclick="dcMove(this,-1)" title="Subir">↑</button><button type="button" onclick="dcMove(this,1)" title="Bajar">↓</button><button type="button" onclick="dcDel(this)" title="Quitar">✕</button></span></div></div>`;
-  const custom = f.id.startsWith('custom');
+    ${offBox}${arrows}</div></div>`;
   return `<div class="prow dcf" data-id="${esc(f.id)}"><label style="width:200px">${custom ? 'Campo personalizado' : esc(DC_NAMES[f.id] || f.id)}</label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
     <input type="checkbox" class="f-on" ${f.on ? 'checked' : ''} title="Mostrar">
     <input type="text" class="f-label" value="${esc(f.label)}" placeholder="Título del campo" style="width:170px">
     ${custom ? `<input type="text" class="f-value" value="${esc(f.value || '')}" placeholder="Valor (admite {players}, {tps}...)" style="width:240px">` : ''}
     <label class="mut"><input type="checkbox" class="f-inline" ${f.inline ? 'checked' : ''}> en línea</label>
-    <span class="al"><button type="button" onclick="dcMove(this,-1)" title="Subir">↑</button><button type="button" onclick="dcMove(this,1)" title="Bajar">↓</button>${custom ? '<button type="button" onclick="dcDel(this)" title="Quitar">✕</button>' : ''}</span></div></div>`;
+    ${offBox}${arrows}</div></div>`;
 }
 function dcMove(b, d) { const r = b.closest('.dcf'), o = d < 0 ? r.previousElementSibling : r.nextElementSibling; if (!o) return; d < 0 ? r.parentNode.insertBefore(r, o) : r.parentNode.insertBefore(o, r); dcPreviewSoon(); }
 function dcDel(b) { b.closest('.dcf').remove(); dcPreviewSoon(); }
-function dcAddDiv() {
-  const used = [...document.querySelectorAll('.dcf')].map(r => r.dataset.id); let n = 1; while (used.includes('divider' + n)) n++;
-  $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: 'divider' + n, on: true, value: DC_DIVS[0]})); dcPreviewSoon();
-}
-function dcAdd() {
-  const used = [...document.querySelectorAll('.dcf')].map(r => r.dataset.id); let n = 1; while (used.includes('custom' + n)) n++;
-  $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: 'custom' + n, on: true, label: '', value: '', inline: true})); dcPreviewSoon();
-}
+function dcNextId(prefix) { const used = [...document.querySelectorAll('.dcf')].map(r => r.dataset.id); let n = 1; while (used.includes(prefix + n)) n++; return prefix + n; }
+function dcAdd() { $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: dcNextId('custom'), on: true, label: '', value: '', inline: true, off: false})); dcPreviewSoon(); }
+function dcAddDiv() { $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: dcNextId('divider'), on: true, value: DC_DIVS[0], off: false})); dcPreviewSoon(); }
 function dcCollect() {
   const v = id => $('#dc-' + id).value, c = id => $('#dc-' + id).checked;
   const cfg = {enabled: c('enabled'), mode: v('mode'), channel_id: v('channel_id'), interval: +v('interval') || 60,
     title: v('title'), description: v('description'), color_on: v('color_on'), color_off: v('color_off'), color_starting: v('color_starting'),
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
+    closed_text: v('closed_text'), closed_media: c('closed_media'),
     thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
     offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar: v('webhook_avatar')};
-  cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, label: r.querySelector('.f-label') ? r.querySelector('.f-label').value : '',
-    inline: r.querySelector('.f-inline') ? r.querySelector('.f-inline').checked : false, ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {})}));
+  cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, off: r.querySelector('.f-off').checked,
+    label: r.querySelector('.f-label') ? r.querySelector('.f-label').value : '', inline: r.querySelector('.f-inline') ? r.querySelector('.f-inline').checked : false,
+    ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {})}));
   return cfg;
 }
 async function dcPreview() {
   if (!$('#dc-pv')) return;
   try {
-    const r = await api(`/api/servers/${cur}/discord/preview`, {method:'POST', headers:J, body:JSON.stringify({cfg: dcCollect()})});
-    if ($('#dc-pv')) { $('#dc-pv').innerHTML = dcEmbedHtml(r.embed); $('#dc-pvn').textContent = (r.rcon_error ? 'RCON: ' + r.rcon_error + ' (TPS y lista de jugadores no disponibles). ' : '') + (!r.has_icon && $('#dc-thumbnail_mode').value === 'server' ? 'No hay server-icon.png en la carpeta del servidor: no se mostrará miniatura.' : ''); }
+    const r = await api(`/api/servers/${cur}/discord/preview`, {method:'POST', headers:J, body:JSON.stringify({cfg: dcCollect(), as: dcView})});
+    if (!$('#dc-pv')) return;
+    $('#dc-pv').innerHTML = dcEmbedHtml(r.embed);
+    $('#dc-pvn').textContent = (r.rcon_error && !dcView ? 'RCON: ' + r.rcon_error + ' (TPS y lista de jugadores no disponibles). ' : '') +
+      (!r.has_icon && $('#dc-thumbnail_mode').value === 'server' ? 'No hay server-icon.png en la carpeta del servidor: no se mostrará miniatura. ' : '') +
+      (r.view === 'off' ? 'Así se ve con el servidor cerrado (solo salen los campos marcados «visible cerrado»).' : '');
   } catch (e) { if ($('#dc-pv')) $('#dc-pv').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 function dcPreviewSoon() { clearTimeout(dcT); dcT = setTimeout(dcPreview, 500); }
+function dcSetView(v) { dcView = v; document.querySelectorAll('.dcview a').forEach(a => a.classList.toggle('on', a.dataset.v === v)); dcPreview(); }
 async function dcSave(quiet) {
   const body = {cfg: dcCollect(), token: $('#dc-token').value, webhook_url: $('#dc-webhook').value, clear_token: $('#dc-clrtok') && $('#dc-clrtok').checked};
   await api(`/api/servers/${cur}/discord`, {method:'PUT', headers:J, body:JSON.stringify(body)});
@@ -861,22 +868,23 @@ async function dcSend(isNew) {
   tabDiscord();
 }
 async function tabDiscord() {
-  const d = await api(`/api/servers/${cur}/discord`), c = d.cfg;
+  const d = await api(`/api/servers/${cur}/discord`), c = d.cfg; dcView = '';
   const t = (id, label, val, ph = '', w = 360) => `<div class="prow"><label>${label}</label><div class="f"><input type="text" id="dc-${id}" value="${esc(val)}" placeholder="${esc(ph)}" style="width:${w}px;max-width:100%"></div></div>`;
   const ck = (id, label, on) => `<div class="prow"><label>${label}</label><div class="f"><input type="checkbox" id="dc-${id}" ${on ? 'checked' : ''}></div></div>`;
   const col = (id, label, val) => `<div class="prow"><label>${label}</label><div class="f"><input type="color" id="dc-${id}" value="${esc(val)}"></div></div>`;
+  const sel = (id, label, val, opts) => `<div class="prow"><label>${label}</label><div class="f"><select id="dc-${id}">${opts.map(([v, n]) => `<option value="${v}" ${val === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div></div>`;
   $('#tab').innerHTML = `<div class="split dcs"><div class="rr" style="max-width:760px">
     <p class="mut" style="margin-top:0">Un embed en Discord con el estado del servidor. El bot <b>edita siempre el mismo mensaje</b> (si lo borras, crea otro). Se actualiza cada cierto tiempo y al momento si el servidor se enciende/apaga o entra o sale alguien.</p>
     <div id="dc-st" class="${d.last_error ? 'err' : 'mut'}">${d.last_error ? 'Último error: ' + esc(d.last_error) : d.last_ok ? 'Última actualización correcta: ' + new Date(d.last_ok * 1000).toLocaleString() : 'Aún no se ha enviado nada.'}${d.message_id ? ' · mensaje ' + esc(d.message_id) : ''}</div>
     <h4>Conexión</h4>
     ${ck('enabled', 'Activado', c.enabled)}
-    <div class="prow"><label>Modo</label><div class="f"><select id="dc-mode"><option value="bot" ${c.mode === 'bot' ? 'selected' : ''}>Bot (token + canal)</option><option value="webhook" ${c.mode === 'webhook' ? 'selected' : ''}>Webhook del canal</option></select></div></div>
+    ${sel('mode', 'Modo', c.mode, [['bot', 'Bot (token + canal)'], ['webhook', 'Webhook del canal']])}
     <div class="prow"><label>Token del bot<small>Discord Developer Portal → tu aplicación → Bot. No se muestra una vez guardado. Invita al bot con permisos de ver canal, enviar mensajes e insertar enlaces.</small></label><div class="f"><input type="text" id="dc-token" autocomplete="off" placeholder="${d.token_set ? '•••••• guardado (déjalo vacío para conservarlo)' : 'pega aquí el token'}" style="width:360px;max-width:100%">${d.token_set ? ' <label class="mut"><input type="checkbox" id="dc-clrtok"> borrar</label>' : ''}</div></div>
     ${t('channel_id', 'ID del canal<small>Activa el modo desarrollador en Discord → clic derecho en el canal → Copiar ID</small>', c.channel_id, '123456789012345678', 240)}
     <div class="prow"><label>URL del webhook<small>Solo en modo webhook (Ajustes del canal → Integraciones). No se muestra una vez guardada.</small></label><div class="f"><input type="text" id="dc-webhook" autocomplete="off" placeholder="${d.webhook_set ? '•••••• guardada (déjalo vacío para conservarla)' : 'https://discord.com/api/webhooks/...'}" style="width:360px;max-width:100%"></div></div>
     ${t('webhook_name', 'Nombre del webhook', c.webhook_name, 'solo modo webhook', 240)}${t('webhook_avatar', 'Avatar del webhook (URL)', c.webhook_avatar, 'https://...')}
     <div class="prow"><label>Actualizar cada (segundos)<small>Mínimo 15. Cada actualización con TPS o lista de jugadores abre una conexión RCON.</small></label><div class="f"><input type="number" id="dc-interval" min="15" max="3600" value="${c.interval}" style="width:100px"></div></div>
-    <h4>Aspecto</h4>
+    <h4>Aspecto (servidor encendido)</h4>
     ${t('title', 'Título', c.title, '{server}')}
     <div class="prow"><label>Descripción<small>Marcadores: ${d.placeholders.map(p => '{' + p + '}').join(' ')}</small></label><div class="f"><textarea id="dc-description" class="mini" style="max-width:420px">${esc(c.description)}</textarea></div></div>
     ${col('color_on', 'Color (encendido)', c.color_on)}${col('color_starting', 'Color (iniciando)', c.color_starting)}${col('color_off', 'Color (apagado)', c.color_off)}
@@ -886,12 +894,18 @@ async function tabDiscord() {
     ${t('footer', 'Pie', c.footer, 'MC Panel')}${ck('timestamp', 'Mostrar hora de la actualización', c.timestamp)}
     ${t('address', 'IP / dirección a mostrar', c.address, 'mc.midominio.com', 240)}${t('offline_text', 'Texto de los datos con el servidor apagado', c.offline_text, '—', 120)}
     ${t('tps_command', 'Comando de TPS<small>Vacío = automático (forge tps, neoforge tps, tps, tick query). Fabric solo tiene TPS con un mod como Carpet.</small>', c.tps_command, 'auto', 200)}
+    <h4>Servidor cerrado</h4>
+    <p class="mut" style="margin-top:0">Con el servidor apagado el embed se queda con el título, este texto y solo los campos marcados «visible cerrado» (abajo). Usa <code># texto</code> para que salga en grande.</p>
+    <div class="prow"><label>Texto cuando está cerrado</label><div class="f"><textarea id="dc-closed_text" class="mini" style="max-width:420px">${esc(c.closed_text)}</textarea></div></div>
+    ${ck('closed_media', 'Mantener miniatura e imagen cuando está cerrado', c.closed_media)}
     <h4>Campos (marca, renombra y ordena)</h4>
     <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
     <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
     <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>
   </div>
-  <div class="rr dcpv"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4><div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div></div>`;
+  <div class="rr dcpv"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4>
+    <div class="dcview mut">Ver como: <a class="on" data-v="" onclick="dcSetView('')">estado actual</a> · <a data-v="off" onclick="dcSetView('off')">cerrado</a> · <a data-v="starting" onclick="dcSetView('starting')">iniciando</a></div>
+    <div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div></div>`;
   const form = document.querySelector('.dcs > .rr');
   form.addEventListener('input', dcPreviewSoon); form.addEventListener('change', dcPreviewSoon);
   dcPreview();
