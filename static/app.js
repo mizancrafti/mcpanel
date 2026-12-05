@@ -792,7 +792,7 @@ async function showPlayer(u) {
 // ---------- servidor «cerrado»
 // ---------- Discord: un embed con el estado del servidor que el bot EDITA (no manda uno nuevo cada vez)
 const DC_NAMES = {status:'Estado', players:'Jugadores', playerlist:'Lista de jugadores', tps:'TPS', mspt:'MSPT', cpu:'CPU', ram:'RAM', uptime:'Tiempo activo', version:'Versión', address:'IP / dirección', gamemode:'Modo de juego', difficulty:'Dificultad', world:'Mundo', motd:'MOTD'};
-let dcT = null, dcView = '';
+let dcT = null, dcView = '', dcLast = null;
 function dcInline(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`(.+?)`/g, '<code>$1</code>'); }
 function dcMd(t) {  // markdown mínimo de Discord: bloques ```, títulos #, negrita, cursiva, código
   return String(t).split(/(```[\s\S]*?```)/g).map(part => {
@@ -858,6 +858,11 @@ async function dcPreview() {
 }
 function dcPreviewSoon() { clearTimeout(dcT); dcT = setTimeout(dcPreview, 500); }
 function dcSetView(v) { dcView = v; document.querySelectorAll('.dcview a').forEach(a => a.classList.toggle('on', a.dataset.v === v)); dcPreview(); }
+function dcInsertVar(name) {
+  const t = '{' + name + '}', i = dcLast;
+  if (i && document.body.contains(i)) { const a = i.selectionStart ?? i.value.length, b = i.selectionEnd ?? a; i.value = i.value.slice(0, a) + t + i.value.slice(b); i.focus(); i.setSelectionRange(a + t.length, a + t.length); dcPreviewSoon(); }
+  else if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => alert(t + ' copiado: pégalo donde quieras'));
+}
 async function dcSave(quiet) {
   const body = {cfg: dcCollect(), token: $('#dc-token').value, webhook_url: $('#dc-webhook').value, clear_token: $('#dc-clrtok') && $('#dc-clrtok').checked};
   await api(`/api/servers/${cur}/discord`, {method:'PUT', headers:J, body:JSON.stringify(body)});
@@ -872,7 +877,7 @@ async function dcSend(isNew) {
   tabDiscord();
 }
 async function tabDiscord() {
-  const d = await api(`/api/servers/${cur}/discord`), c = d.cfg; dcView = '';
+  const d = await api(`/api/servers/${cur}/discord`), c = d.cfg; dcView = ''; dcLast = null;
   const t = (id, label, val, ph = '', w = 360) => `<div class="prow"><label>${label}</label><div class="f"><input type="text" id="dc-${id}" value="${esc(val)}" placeholder="${esc(ph)}" style="width:${w}px;max-width:100%"></div></div>`;
   const ck = (id, label, on) => `<div class="prow"><label>${label}</label><div class="f"><input type="checkbox" id="dc-${id}" ${on ? 'checked' : ''}></div></div>`;
   const col = (id, label, val) => `<div class="prow"><label>${label}</label><div class="f"><input type="color" id="dc-${id}" value="${esc(val)}"></div></div>`;
@@ -890,12 +895,12 @@ async function tabDiscord() {
     <div class="prow"><label>Actualizar cada (segundos)<small>Mínimo 15. Cada actualización con TPS o lista de jugadores abre una conexión RCON.</small></label><div class="f"><input type="number" id="dc-interval" min="15" max="3600" value="${c.interval}" style="width:100px"></div></div>
     <h4>Aspecto (servidor encendido)</h4>
     ${t('title', 'Título', c.title, '{server}')}
-    <div class="prow"><label>Descripción<small>Marcadores: ${d.placeholders.map(p => '{' + p + '}').join(' ')}</small></label><div class="f"><textarea id="dc-description" class="mini" style="max-width:420px">${esc(c.description)}</textarea></div></div>
+    <div class="prow"><label>Descripción</label><div class="f"><textarea id="dc-description" class="mini" style="max-width:420px">${esc(c.description)}</textarea></div></div>
     ${col('color_on', 'Color (encendido)', c.color_on)}${col('color_starting', 'Color (iniciando)', c.color_starting)}${col('color_off', 'Color (apagado)', c.color_off)}
     ${t('status_on', 'Texto «encendido»', c.status_on, '', 240)}${t('status_starting', 'Texto «iniciando»', c.status_starting, '', 240)}${t('status_off', 'Texto «apagado»', c.status_off, '', 240)}
     <div class="prow"><label>Miniatura<small>«Icono del servidor» sube el server-icon.png de la carpeta del servidor (64×64) y se actualiza solo si lo cambias.</small></label><div class="f"><select id="dc-thumbnail_mode"><option value="server" ${c.thumbnail_mode === 'server' ? 'selected' : ''}>Icono del servidor</option><option value="url" ${c.thumbnail_mode === 'url' ? 'selected' : ''}>URL de una imagen</option><option value="none" ${c.thumbnail_mode === 'none' ? 'selected' : ''}>Ninguna</option></select></div></div>
     ${t('thumbnail', 'URL de la miniatura<small>Solo si eliges «URL de una imagen»</small>', c.thumbnail, 'https://...')}${t('image', 'Imagen grande (URL)', c.image, 'https://...')}
-    ${t('footer', 'Pie', c.footer, 'MC Panel')}${ck('timestamp', 'Mostrar hora de la actualización', c.timestamp)}
+    ${t('footer', 'Pie<small>Aquí no funcionan {updated} ni {next_update} (Discord no pinta ahí las horas dinámicas): usa {updated_text}</small>', c.footer, 'MC Panel')}${ck('timestamp', 'Mostrar hora de la actualización', c.timestamp)}
     ${t('address', 'IP / dirección a mostrar', c.address, 'mc.midominio.com', 240)}${t('offline_text', 'Texto de los datos con el servidor apagado', c.offline_text, '—', 120)}
     ${t('tps_command', 'Comando de TPS<small>Vacío = automático (forge tps, neoforge tps, tps, tick query). Fabric solo tiene TPS con un mod como Carpet.</small>', c.tps_command, 'auto', 200)}
     <h4>Servidor cerrado</h4>
@@ -906,6 +911,9 @@ async function tabDiscord() {
     <div class="prow"><label>Lista de conectados<small>Si crece mucho, deja «Conectados» al final y sin «en línea». En columnas ocupa menos y los nombres con _ no se rompen.</small></label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="dc-playerlist_style"><option value="columns" ${c.playerlist_style === 'columns' ? 'selected' : ''}>En columnas (bloque de código)</option><option value="lines" ${c.playerlist_style === 'lines' ? 'selected' : ''}>Uno por línea</option><option value="inline" ${c.playerlist_style === 'inline' ? 'selected' : ''}>Separados por comas</option></select><label class="mut">máx. <input type="number" id="dc-playerlist_max" min="1" max="100" value="${c.playerlist_max}" style="width:70px"> nombres</label></div></div>
     <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
     <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
+    <h4>Variables para los textos</h4>
+    <details open><summary class="mut" style="cursor:pointer">Haz clic en una variable para insertarla donde tengas el cursor (título, descripción, pie, texto cerrado o valor de un campo personalizado)</summary>
+    <table class="dcvars">${d.placeholders.map(p => `<tr onclick="dcInsertVar('${p.name}')" title="Insertar {${p.name}}"><td><code>{${p.name}}</code></td><td>${esc(p.desc)}</td></tr>`).join('')}</table></details>
     <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>
   </div>
   <div class="rr dcpv"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4>
@@ -913,6 +921,7 @@ async function tabDiscord() {
     <div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div></div>`;
   const form = document.querySelector('.dcs > .rr');
   form.addEventListener('input', dcPreviewSoon); form.addEventListener('change', dcPreviewSoon);
+  form.addEventListener('focusin', e => { if (e.target.matches('input[type=text], textarea')) dcLast = e.target; });
   dcPreview();
 }
 

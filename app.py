@@ -1367,6 +1367,25 @@ def server_icon(name):
     return None
 
 
+DC_VARS = [  # (nombre, descripción) de los marcadores {x} que se pueden usar en los textos
+    ("server", "Nombre del servidor (carpeta)"), ("status", "Estado con su texto: «🟢 Encendido», «🔴 Apagado»…"),
+    ("players", "Jugadores conectados ahora"), ("max", "Máximo de jugadores"),
+    ("playerlist", "Nombres de los conectados separados por comas (en texto plano)"),
+    ("tps", "TPS (N/D si el servidor no tiene comando de TPS)"), ("mspt", "Milisegundos por tick"),
+    ("cpu", "Uso de CPU del servidor"), ("ram", "RAM que usa el servidor"), ("uptime", "Tiempo encendido (p. ej. 3h 20m)"),
+    ("version", "Versión de Minecraft"), ("address", "IP / dirección configurada en «IP a mostrar»"),
+    ("motd", "MOTD del servidor"), ("gamemode", "Modo de juego (server.properties)"),
+    ("difficulty", "Dificultad (server.properties)"), ("world", "Nombre del mundo (level-name)"),
+    ("interval", "Cada cuántos segundos se actualiza (número)"),
+    ("updated", "Hora de la última actualización, en la hora de quien lo mira (no sale en título ni pie)"),
+    ("updated_rel", "Última actualización en relativo: «hace 2 minutos», se va refrescando solo (no sale en título ni pie)"),
+    ("next_update", "Hora de la próxima actualización, en la hora de quien lo mira (no sale en título ni pie)"),
+    ("next_update_rel", "Próxima actualización en relativo: «dentro de 40 segundos» (no sale en título ni pie)"),
+    ("updated_text", "Hora de la última actualización en texto normal, hora del servidor (vale para título y pie)"),
+    ("next_update_text", "Hora de la próxima actualización en texto normal, hora del servidor (vale para título y pie)"),
+]
+
+
 def esc_md(t):
     return re.sub(r"([_*~`|>\\])", r"\\\1", t)
 
@@ -1400,7 +1419,9 @@ def fmt_players(names, style, mx):
     return txt[:1024]
 
 
-def build_embed(name, cfg, st, icon=False):
+def build_embed(name, cfg, st, icon=False, now=None):
+    now = now or time.time()
+    nxt = now + cfg["interval"]
     off = cfg["offline_text"] or "—"
     on = st["key"] == "on"
     closed = st["key"] == "off"
@@ -1420,10 +1441,15 @@ def build_embed(name, cfg, st, icon=False):
         "world": p.get("level-name", "world"),
         "motd": (st["motd"] or p.get("motd", "") or off)[:1000],
     }
+    hms = lambda t: time.strftime("%H:%M:%S", time.localtime(t))
     plain = (", ".join(sorted(st["names"], key=str.lower))[:1000] or "Nadie conectado") if on and st["online"] is not None else off
     ctx = {"server": name, "status": v["status"], "players": st["online"] if st["online"] is not None else "0",
            "max": st["max"], "tps": v["tps"], "mspt": v["mspt"], "uptime": v["uptime"], "ram": v["ram"], "cpu": v["cpu"],
-           "version": v["version"], "address": v["address"], "motd": v["motd"], "playerlist": plain}
+           "version": v["version"], "address": v["address"], "motd": v["motd"], "playerlist": plain,
+           "gamemode": v["gamemode"], "difficulty": v["difficulty"], "world": v["world"], "interval": cfg["interval"],
+           "updated": f"<t:{int(now)}:T>", "updated_rel": f"<t:{int(now)}:R>",
+           "next_update": f"<t:{int(nxt)}:T>", "next_update_rel": f"<t:{int(nxt)}:R>",
+           "updated_text": hms(now), "next_update_text": hms(nxt)}
     fill = lambda t: re.sub(r"\{(\w+)\}", lambda m: str(ctx.get(m.group(1), m.group(0))), t or "")
     fields = []
     for f in cfg["fields"]:
@@ -1449,7 +1475,7 @@ def build_embed(name, cfg, st, icon=False):
     if cfg["footer"].strip():
         e["footer"] = {"text": fill(cfg["footer"])[:2048]}
     if cfg["timestamp"]:
-        e["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        e["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     return e
 
 
@@ -1570,7 +1596,7 @@ def discord_get(name):
     rec = dload().get(name, {})
     return jsonify(cfg=dcfg(name), token_set=bool(rec.get("token")), webhook_set=bool(rec.get("webhook_url")),
                    message_id=rec.get("message_id"), last_error=rec.get("last_error"), last_ok=rec.get("last_ok"),
-                   placeholders=["server", "status", "players", "max", "tps", "mspt", "uptime", "ram", "cpu", "version", "address", "motd", "playerlist"])
+                   placeholders=[{"name": n, "desc": d} for n, d in DC_VARS])
 
 
 @app.put("/api/servers/<name>/discord")
