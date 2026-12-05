@@ -56,7 +56,7 @@ No modifica tus servicios en nada más. Para **actualizar**, haz `git pull` y vu
    TimeoutStopSec=180
    ```
 
-   Avisa en el chat a los 30, 10 y 5 segundos, ejecuta `save-all` y `stop`, y espera a que el proceso termine. Los textos se cambian con `Environment=MC_MSG_30=...` (también `MC_MSG_10`, `MC_MSG_5`, `MC_MSG_CLOSE`).
+   Avisa en el chat a los 30, 10 y 5 segundos, ejecuta `save-all` y `stop`, y espera a que el proceso termine. Los avisos salen en el juego como `[server] Reiniciando en 10 segundos...` (la etiqueta se cambia con `Environment=MC_TAG=...`). Los textos se cambian con `Environment=MC_MSG_30=...` (también `MC_MSG_10`, `MC_MSG_5`, `MC_MSG_CLOSE`); el nombre del segundo argumento solo aparece en el journal.
    Comprueba la conexión RCON sin parar nada: `sudo -u minecraft /usr/local/bin/mc-stop.sh --test survival Survival`.
 2. **RCON**: en el panel, pestaña *Propiedades* → **Activar RCON** → Guardar y reiniciar el servidor.
 3. Si un servicio no se llama `<carpeta>.service`, indícalo en `units` (ver abajo) y añádelo al sudoers.

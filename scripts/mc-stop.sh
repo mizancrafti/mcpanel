@@ -1,6 +1,6 @@
 #!/bin/bash
 # Apagado con cuenta atrás para un servidor de Minecraft gestionado por systemd (para ExecStop=).
-# Uso:  mc-stop.sh <carpeta> <nombre-en-los-mensajes>
+# Uso:  mc-stop.sh <carpeta> [nombre]      (el nombre es opcional y solo sale en el journal; los avisos ya llevan [server])
 #   p. ej.  ExecStop=/usr/local/bin/mc-stop.sh survival Survival
 # Comprobación SIN parar el servidor:   sudo -u minecraft /usr/local/bin/mc-stop.sh --test survival Survival
 # Necesita mc-rcon (cliente RCON incluido, solo usa Python estándar) instalado junto a este script o en /usr/local/bin.
@@ -76,10 +76,10 @@ say() {
     rc "tellraw @a {\"text\":\"$TAG $msg\"}" && plog "$TAG $1"
 }
 
-MSG_30="${MC_MSG_30:-§c[$NAME] §cReiniciando el servidor en 30 segundos... §cPreparense!}"
-MSG_10="${MC_MSG_10:-§c[$NAME] §cReiniciando en 10 segundos... §cApurate!}"
-MSG_5="${MC_MSG_5:-§c[$NAME] §cReiniciando en 5 segundos... §cAhora!}"
-MSG_CLOSE="${MC_MSG_CLOSE:-§a[$NAME] §aCerrando servidor...}"
+MSG_30="${MC_MSG_30:-§cReiniciando el servidor en 30 segundos... §cPreparense!}"
+MSG_10="${MC_MSG_10:-§cReiniciando en 10 segundos... §cApurate!}"
+MSG_5="${MC_MSG_5:-§cReiniciando en 5 segundos... §cAhora!}"
+MSG_CLOSE="${MC_MSG_CLOSE:-§aCerrando servidor...}"
 
 say "$MSG_30"
 sleep $((20 * S))
