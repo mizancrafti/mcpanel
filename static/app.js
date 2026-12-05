@@ -559,10 +559,14 @@ function acCompute(text) { // -> {start, items:[{v, more}]} o null
   const list = items.filter(i => i.v !== word || i.more).slice(0, 12);
   return {start: lead + head.length, items: list};
 }
+const AC_FREE = new Set(['say', 'me', 'msg', 'tell', 'w', 'teammsg', 'tm', 'tellraw', 'title', 'kick', 'ban']);  // llevan texto libre: nada que completar ni del historial
+const AC_NONE = new Set(['say', 'me', 'teammsg', 'tm']);  // ni siquiera jugadores
 function acUpdate() {
   const i = $('#cmd'); if (!i) return;
-  const text = i.value; let r = text.trim() ? acCompute(text) : null;
-  if ((!r || !r.items.length) && text.trim()) { // sin sugerencias del árbol: comandos del historial que empiecen igual
+  const text = i.value, first = text.replace(/^\//, '').split(/\s+/)[0].toLowerCase(), typing = /^\/?\S*$/.test(text);
+  if (!typing && AC_NONE.has(first)) { acItems = []; acSel = -1; acRender(); return; }
+  let r = text.trim() ? acCompute(text) : null;
+  if ((!r || !r.items.length) && text.trim() && !AC_FREE.has(first)) { // sin sugerencias del árbol: comandos del historial que empiecen igual
     const h = [...new Set(hist.slice().reverse())].filter(x => x.length > text.length && x.toLowerCase().startsWith(text.toLowerCase())).slice(0, 6);
     r = h.length ? {start: 0, items: h.map(v => ({v, more: false}))} : null;
   }
