@@ -794,8 +794,12 @@ async function showPlayer(u) {
 const DC_NAMES = {status:'Estado', players:'Jugadores', playerlist:'Lista de jugadores', tps:'TPS', mspt:'MSPT', cpu:'CPU', ram:'RAM', uptime:'Tiempo activo', version:'Versión', address:'IP / dirección', gamemode:'Modo de juego', difficulty:'Dificultad', world:'Mundo', motd:'MOTD'};
 let dcT = null, dcView = '';
 function dcInline(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`(.+?)`/g, '<code>$1</code>'); }
-function dcMd(t) {  // markdown mínimo de Discord: títulos #, negrita, cursiva, código
-  return String(t).split('\n').map(l => { const h = /^(#{1,3}) (.+)$/.exec(l); return h ? `<div class="dce-h${h[1].length}">${dcInline(h[2])}</div>` : dcInline(l); }).join('<br>').replace(/<\/div><br>/g, '</div>');
+function dcMd(t) {  // markdown mínimo de Discord: bloques ```, títulos #, negrita, cursiva, código
+  return String(t).split(/(```[\s\S]*?```)/g).map(part => {
+    const m = /^```\n?([\s\S]*?)\n?```$/.exec(part);
+    if (m) return `<pre class="dce-code">${esc(m[1])}</pre>`;
+    return part.split('\n').map(l => { const h = /^(#{1,3}) (.+)$/.exec(l); return h ? `<div class="dce-h${h[1].length}">${dcInline(h[2])}</div>` : dcInline(l); }).join('<br>').replace(/<\/div><br>/g, '</div>');
+  }).join('');
 }
 function dcEmbedHtml(e) {
   const col = '#' + (e.color || 0).toString(16).padStart(6, '0');
@@ -833,7 +837,7 @@ function dcCollect() {
   const cfg = {enabled: c('enabled'), mode: v('mode'), channel_id: v('channel_id'), interval: +v('interval') || 60,
     title: v('title'), description: v('description'), color_on: v('color_on'), color_off: v('color_off'), color_starting: v('color_starting'),
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
-    closed_text: v('closed_text'), closed_media: c('closed_media'),
+    closed_text: v('closed_text'), closed_media: c('closed_media'), playerlist_style: v('playerlist_style'), playerlist_max: +v('playerlist_max') || 40,
     thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
     offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar: v('webhook_avatar')};
   cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, off: r.querySelector('.f-off').checked,
@@ -899,6 +903,7 @@ async function tabDiscord() {
     <div class="prow"><label>Texto cuando está cerrado</label><div class="f"><textarea id="dc-closed_text" class="mini" style="max-width:420px">${esc(c.closed_text)}</textarea></div></div>
     ${ck('closed_media', 'Mantener miniatura e imagen cuando está cerrado', c.closed_media)}
     <h4>Campos (marca, renombra y ordena)</h4>
+    <div class="prow"><label>Lista de conectados<small>Si crece mucho, deja «Conectados» al final y sin «en línea». En columnas ocupa menos y los nombres con _ no se rompen.</small></label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="dc-playerlist_style"><option value="columns" ${c.playerlist_style === 'columns' ? 'selected' : ''}>En columnas (bloque de código)</option><option value="lines" ${c.playerlist_style === 'lines' ? 'selected' : ''}>Uno por línea</option><option value="inline" ${c.playerlist_style === 'inline' ? 'selected' : ''}>Separados por comas</option></select><label class="mut">máx. <input type="number" id="dc-playerlist_max" min="1" max="100" value="${c.playerlist_max}" style="width:70px"> nombres</label></div></div>
     <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
     <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
     <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>

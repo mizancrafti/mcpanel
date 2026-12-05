@@ -1252,17 +1252,17 @@ DISCORD_UA = "DiscordBot (https://github.com/mizancrafti/mcpanel, 1.0)"
 WEBHOOK_RE = re.compile(r"^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+$")
 DFIELDS = [  # id, etiqueta, activado, en línea
     ("status", "Estado", True, True), ("players", "Jugadores", True, True), ("tps", "TPS", True, True),
-    ("playerlist", "Conectados", True, False), ("ram", "RAM", True, True), ("cpu", "CPU", True, True),
+    ("ram", "RAM", True, True), ("cpu", "CPU", True, True),
     ("uptime", "Tiempo activo", True, True), ("version", "Versión", True, True), ("address", "IP", False, True),
     ("mspt", "MSPT", False, True), ("gamemode", "Modo de juego", False, True), ("difficulty", "Dificultad", False, True),
-    ("world", "Mundo", False, True), ("motd", "MOTD", False, False),
+    ("world", "Mundo", False, True), ("motd", "MOTD", False, False), ("playerlist", "Conectados", True, False),
 ]
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━━━"
 DISCORD_DEFAULT = {
     "enabled": False, "mode": "bot", "channel_id": "", "interval": 60,
     "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922",
     "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
-    "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False,
+    "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False, "playerlist_style": "columns", "playerlist_max": 40,
     "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
     "tps_command": "", "webhook_name": "", "webhook_avatar": "",
 }
@@ -1302,7 +1302,8 @@ def dsan(inp, base=None):
             out[k] = bool(v)
         elif isinstance(dv, int):
             try:
-                out[k] = max(15, min(3600, int(v)))
+                lo, hi = (15, 3600) if k == "interval" else (1, 100)
+                out[k] = max(lo, min(hi, int(v)))
             except (TypeError, ValueError):
                 pass
         else:
@@ -1311,6 +1312,8 @@ def dsan(inp, base=None):
         out["mode"] = "bot"
     if out["thumbnail_mode"] not in ("server", "url", "none"):
         out["thumbnail_mode"] = "server"
+    if out["playerlist_style"] not in ("columns", "lines", "inline"):
+        out["playerlist_style"] = "columns"
     out["channel_id"] = re.sub(r"\D", "", out["channel_id"])[:25]
     for k in ("color_on", "color_off", "color_starting"):
         if not re.match(r"^#[0-9a-fA-F]{6}$", out[k]):
@@ -1364,6 +1367,39 @@ def server_icon(name):
     return None
 
 
+def esc_md(t):
+    return re.sub(r"([_*~`|>\\])", r"\\\1", t)
+
+
+def fmt_players(names, style, mx):
+    """Lista de conectados con un tamaño acotado: en columnas (bloque de código), una por línea o separada por comas."""
+    names = sorted(names, key=str.lower)
+    if not names:
+        return "Nadie conectado"
+    total = len(names)
+
+    def build(n):
+        shown = names[:n]
+        extra = total - len(shown)
+        if style == "lines":
+            txt = "\n".join("• " + esc_md(x) for x in shown)
+        elif style == "inline":
+            txt = ", ".join(esc_md(x) for x in shown)
+        else:  # columns: un bloque de código (no interpreta los _ de los nombres) con hasta 3 columnas
+            w = max(len(x) for x in shown) + 2
+            cols = max(1, min(3, 36 // w))
+            rows = ["".join(x.ljust(w) for x in shown[i:i + cols]).rstrip() for i in range(0, len(shown), cols)]
+            txt = "```\n" + "\n".join(rows) + "\n```"
+        return txt + (f"\n… y {extra} más" if extra > 0 else "")
+
+    n = min(total, mx)
+    txt = build(n)
+    while len(txt) > 1024 and n > 1:
+        n -= 1
+        txt = build(n)
+    return txt[:1024]
+
+
 def build_embed(name, cfg, st, icon=False):
     off = cfg["offline_text"] or "—"
     on = st["key"] == "on"
@@ -1372,7 +1408,7 @@ def build_embed(name, cfg, st, icon=False):
     v = {
         "status": cfg["status_" + st["key"]],
         "players": f"{st['online']} / {st['max']}" if st["online"] is not None else off,
-        "playerlist": (", ".join(st["names"])[:1000] or "Nadie conectado") if on and st["online"] is not None else off,
+        "playerlist": fmt_players(st["names"], cfg["playerlist_style"], cfg["playerlist_max"]) if on and st["online"] is not None else off,
         "tps": f"{st['tps']:.2f}" if st["tps"] is not None else ("N/D" if on else off),
         "mspt": f"{st['mspt']:.1f} ms" if st["mspt"] is not None else ("N/D" if on else off),
         "cpu": f"{st['cpu']}%" if st["cpu"] is not None else off,
@@ -1384,9 +1420,10 @@ def build_embed(name, cfg, st, icon=False):
         "world": p.get("level-name", "world"),
         "motd": (st["motd"] or p.get("motd", "") or off)[:1000],
     }
+    plain = (", ".join(sorted(st["names"], key=str.lower))[:1000] or "Nadie conectado") if on and st["online"] is not None else off
     ctx = {"server": name, "status": v["status"], "players": st["online"] if st["online"] is not None else "0",
            "max": st["max"], "tps": v["tps"], "mspt": v["mspt"], "uptime": v["uptime"], "ram": v["ram"], "cpu": v["cpu"],
-           "version": v["version"], "address": v["address"], "motd": v["motd"], "playerlist": v["playerlist"]}
+           "version": v["version"], "address": v["address"], "motd": v["motd"], "playerlist": plain}
     fill = lambda t: re.sub(r"\{(\w+)\}", lambda m: str(ctx.get(m.group(1), m.group(0))), t or "")
     fields = []
     for f in cfg["fields"]:
