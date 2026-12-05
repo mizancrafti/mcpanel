@@ -889,7 +889,7 @@ def index():
 
 # Cada servidor y pestaña tiene su URL:  /<servidor>/<pestaña>/   (y /<servidor>/archivos/<ruta>/ dentro de Archivos).
 # Todas sirven la misma página; el JavaScript lee la URL y muestra lo que toca.
-TAB_SLUGS = ("consola", "logs", "crashes", "archivos", "propiedades", "mods", "jugadores", "cerrado")
+TAB_SLUGS = ("consola", "logs", "crashes", "archivos", "propiedades", "mods", "jugadores", "discord", "cerrado")
 RESERVED_PATHS = ("api", "static")
 
 
@@ -931,7 +931,7 @@ def servers():
     out = []
     for n in all_servers():
         state, pid = unit_state(n)
-        out.append({"name": n, "state": state, "stats": proc_stats(pid), "fake": n in _fakes})
+        out.append({"name": n, "state": state, "stats": proc_stats(pid), "fake": n in _fakes, **(tps_now(n) or {})})
     return jsonify(out)
 
 
@@ -1027,13 +1027,565 @@ def command(name):
         return jsonify(error=str(e)), 500
 
 
+# ================================================================ estadísticas del servidor (ping + RCON)
+def server_host_port(name):
+    p = read_props(ROOT / name)
+    host = p.get("server-ip") or "127.0.0.1"
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"
+    return host, server_port(name)
+
+
+def mc_ping(host, port, timeout=3):
+    """Server List Ping (el de la lista de servidores): no usa RCON, así que no llena el log del servidor."""
+    with socket.create_connection((host, port), timeout=timeout) as s:
+        s.settimeout(timeout)
+        s.sendall(_pkt(0, _varint(767) + _mcstr(host) + struct.pack(">H", port) + _varint(1)))
+        s.sendall(_pkt(0))
+        _read_varint(s)
+        if _read_varint(s) != 0:
+            raise ValueError("respuesta inesperada")
+        data = _recvn(s, _read_varint(s))
+    j = json.loads(data.decode("utf-8", "replace"))
+
+    def flat(c):
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            return "".join(flat(x) for x in c)
+        if isinstance(c, dict):
+            return str(c.get("text", "")) + flat(c.get("extra", []))
+        return ""
+
+    pl = j.get("players") or {}
+    return {"version": (j.get("version") or {}).get("name"), "online": pl.get("online"), "max": pl.get("max"),
+            "names": [x.get("name") for x in pl.get("sample", []) if isinstance(x, dict) and x.get("name")],
+            "motd": re.sub("§.", "", flat(j.get("description"))).strip()}
+
+
+class RconSession:
+    """Una sola conexión RCON para varias órdenes (cada conexión queda anotada en el log del servidor)."""
+    def __init__(self, name):
+        p = read_props(server_dir(name))
+        if p.get("enable-rcon", "false") != "true":
+            raise RuntimeError("RCON desactivado")
+        self.addr, self.pw = ("127.0.0.1", int(p.get("rcon.port", 25575))), p.get("rcon.password", "")
+        self.s = None
+
+    def __enter__(self):
+        self.s = socket.create_connection(self.addr, timeout=5)
+        self._send(1, 3, self.pw)
+        if self._recv()[0] == -1:
+            raise PermissionError("contraseña RCON incorrecta")
+        return self
+
+    def __exit__(self, *a):
+        try:
+            self.s.close()
+        except Exception:
+            pass
+
+    def _send(self, rid, typ, payload):
+        data = struct.pack("<ii", rid, typ) + payload.encode() + b"\0\0"
+        self.s.sendall(struct.pack("<i", len(data)) + data)
+
+    def _recv(self):
+        (n,) = struct.unpack("<i", _recvn(self.s, 4))
+        body = _recvn(self.s, n)
+        rid, typ = struct.unpack("<ii", body[:8])
+        return rid, body[8:-2].decode("utf-8", "replace")
+
+    def run(self, cmd):
+        self._send(2, 2, cmd)
+        return self._recv()[1]
+
+
+def clean_mc(t):
+    return re.sub(r"§.|\x1b\[[0-9;]*m", "", t or "")
+
+
+def parse_tps(txt):
+    """Devuelve (tps, mspt) a partir de la salida de forge/neoforge tps, tps (Paper/Carpet) o tick query; None si no es ninguna."""
+    t = clean_mc(txt)
+    num = lambda m: float(m.group(1).replace(",", ".")) if m else None
+    line = next((l for l in t.splitlines() if "Overall" in l), t)
+    tps, mspt = num(re.search(r"Mean TPS:\s*(\d+(?:[.,]\d+)?)", line)), num(re.search(r"Mean tick time:\s*(\d+(?:[.,]\d+)?)", line))
+    if tps is None:
+        tps = num(re.search(r"TPS from last[^:]*:\s*\*?(\d+(?:[.,]\d+)?)", t)) or num(re.search(r"\bTPS:?\s*\*?(\d+(?:[.,]\d+)?)", t))
+        mspt = mspt or num(re.search(r"MSPT:?\s*(\d+(?:[.,]\d+)?)", t))
+    if tps is None:
+        m = num(re.search(r"Average time per tick:\s*(\d+(?:[.,]\d+)?)\s*ms", t))
+        if m is not None:
+            target = num(re.search(r"Target tick rate:\s*(\d+(?:[.,]\d+)?)", t)) or 20.0
+            tps, mspt = (target if m <= 0 else min(target, 1000.0 / m)), m
+    if tps is None:
+        return None
+    return round(tps, 2), (round(mspt, 2) if mspt is not None else None)
+
+
+_tps_live = {}  # servidor -> (momento, tps, mspt)
+
+
+def tps_now(name):
+    """Último TPS medido (si es reciente), para la lista de servidores y la cabecera del servidor."""
+    c = _tps_live.get(name)
+    return {"tps": c[1], "mspt": c[2]} if c and time.time() - c[0] < max(120, 3 * CFG.get("tps_interval", 30)) else None
+
+
+def tps_worker():
+    """Mide los TPS de los servidores encendidos cada `tps_interval` s (config.json, 30 por defecto; 0 = desactivado).
+    Una sola conexión RCON por medida, y solo si el ping responde."""
+    while True:
+        iv = CFG.get("tps_interval", 30)
+        try:
+            for n in all_servers():
+                if unit_state(n)[0] != "active":
+                    _tps_live.pop(n, None)
+                    continue
+                if iv <= 0:
+                    continue
+                try:
+                    mc_ping(*server_host_port(n), 2)
+                    with RconSession(n) as sess:
+                        r = fetch_tps(sess, n, dcfg(n)["tps_command"])
+                    if r:
+                        _tps_live[n] = (time.time(), r[0], r[1])
+                except Exception:
+                    pass
+        except Exception as e:
+            print("tps:", e, flush=True)
+        time.sleep(max(10, iv))
+
+
+TPS_CMDS = ["forge tps", "neoforge tps", "tps", "tick query"]
+_tps_cmd, _tps_fail = {}, {}
+
+
+def fetch_tps(sess, name, custom=""):
+    cmds = [custom] if custom else ([_tps_cmd[name]] if name in _tps_cmd else []) + [c for c in TPS_CMDS if c != _tps_cmd.get(name)]
+    if not custom and name not in _tps_cmd and time.time() - _tps_fail.get(name, 0) < 600:
+        return None  # ya probé todas hace poco y ninguna existe (Fabric sin Carpet, p. ej.)
+    for c in cmds:
+        try:
+            r = parse_tps(sess.run(c))
+        except OSError:
+            raise
+        except Exception:
+            continue
+        if r:
+            _tps_cmd[name] = c
+            return r
+    _tps_cmd.pop(name, None)
+    _tps_fail[name] = time.time()
+    return None
+
+
+def collect_stats(name, want=(), tps_command=""):
+    want = set(want)
+    props = read_props(server_dir(name))
+    try:
+        mx = int(props.get("max-players") or 20)
+    except ValueError:
+        mx = 20
+    state, pid = unit_state(name)
+    st = {"key": "off", "state": state, "online": None, "max": mx, "names": [], "version": None, "motd": None,
+          "tps": None, "mspt": None, "rss": None, "cpu": None, "uptime": None, "props": props, "rcon_error": None}
+    if state not in BUSY_STATES:
+        return st
+    if state != "deactivating":
+        st["key"] = "starting"
+    ps = proc_stats(pid)
+    if ps:
+        st.update(rss=ps["rss"], cpu=ps["cpu"], uptime=ps["uptime"])
+    try:
+        host, port = server_host_port(name)
+        pg = mc_ping(host, port)
+        st.update(key="on", online=pg["online"], version=pg["version"], motd=pg["motd"], names=pg["names"])
+        if isinstance(pg.get("max"), int):
+            st["max"] = pg["max"]
+    except Exception:
+        return st
+    need_names = "playerlist" in want and (st["online"] or 0) > len(st["names"])
+    need_tps = bool(want & {"tps", "mspt"})
+    if need_names or need_tps:
+        try:
+            with RconSession(name) as sess:
+                if need_names:
+                    m = re.search(r"players online:?\s*(.*)$", clean_mc(sess.run("list")), re.S)
+                    if m:
+                        st["names"] = [x.strip() for x in m.group(1).split(",") if x.strip()]
+                if need_tps:
+                    r = fetch_tps(sess, name, tps_command)
+                    if r:
+                        st["tps"], st["mspt"] = r
+                        _tps_live[name] = (time.time(), r[0], r[1])
+        except Exception as e:
+            st["rcon_error"] = str(e)
+    return st
+
+
+_online_cache = {}
+
+
+def get_online(name):
+    """Jugadores conectados (para el autocompletado). Solo abre RCON si el ping no da los nombres."""
+    c = _online_cache.get(name)
+    if c and time.time() - c[0] < 10:
+        return c[1]
+    st = collect_stats(name, {"playerlist"})
+    out = {"state": st["key"], "online": st["online"], "max": st["max"], "players": st["names"]}
+    _online_cache[name] = (time.time(), out)
+    return out
+
+
+@app.get("/api/servers/<name>/online")
+def online(name):
+    server_dir(name)
+    return jsonify(get_online(name))
+
+
+# ================================================================ bot de Discord (un embed que se EDITA)
+# Habla con la API REST de Discord (sin librerías extra): con token de bot + canal, o con un webhook.
+# El mensaje se crea una vez y a partir de ahí se edita; su id se guarda en data/discord.json.
+DISCORD_UA = "DiscordBot (https://github.com/mizancrafti/mcpanel, 1.0)"
+WEBHOOK_RE = re.compile(r"^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+$")
+DFIELDS = [  # id, etiqueta, activado, en línea
+    ("status", "Estado", True, True), ("players", "Jugadores", True, True), ("tps", "TPS", True, True),
+    ("playerlist", "Conectados", True, False), ("ram", "RAM", True, True), ("cpu", "CPU", True, True),
+    ("uptime", "Tiempo activo", True, True), ("version", "Versión", True, True), ("address", "IP", False, True),
+    ("mspt", "MSPT", False, True), ("gamemode", "Modo de juego", False, True), ("difficulty", "Dificultad", False, True),
+    ("world", "Mundo", False, True), ("motd", "MOTD", False, False),
+]
+DISCORD_DEFAULT = {
+    "enabled": False, "mode": "bot", "channel_id": "", "interval": 60,
+    "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922",
+    "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
+    "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
+    "tps_command": "", "webhook_name": "", "webhook_avatar": "",
+}
+_dlock = threading.RLock()
+_dfile = lambda: DATA / "discord.json"
+
+
+def dload():
+    try:
+        return json.loads(_dfile().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def dmutate(name, **changes):
+    with _dlock:
+        all_ = dload()
+        all_.setdefault(name, {}).update(changes)
+        tmp = _dfile().with_suffix(".tmp")
+        tmp.write_text(json.dumps(all_, indent=2, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)  # guarda el token del bot
+        except OSError:
+            pass
+        tmp.replace(_dfile())
+
+
+def dsan(inp, base=None):
+    """Valida y normaliza la configuración que llega de la interfaz."""
+    out = dict(base or DISCORD_DEFAULT)
+    inp = inp if isinstance(inp, dict) else {}
+    for k, dv in DISCORD_DEFAULT.items():
+        if k not in inp:
+            continue
+        v = inp[k]
+        if isinstance(dv, bool):
+            out[k] = bool(v)
+        elif isinstance(dv, int):
+            try:
+                out[k] = max(15, min(3600, int(v)))
+            except (TypeError, ValueError):
+                pass
+        else:
+            out[k] = str(v)[:2000]
+    if out["mode"] not in ("bot", "webhook"):
+        out["mode"] = "bot"
+    out["channel_id"] = re.sub(r"\D", "", out["channel_id"])[:25]
+    for k in ("color_on", "color_off", "color_starting"):
+        if not re.match(r"^#[0-9a-fA-F]{6}$", out[k]):
+            out[k] = DISCORD_DEFAULT[k]
+    for k in ("thumbnail", "image", "webhook_avatar"):
+        if out[k] and not re.match(r"^https?://", out[k]):
+            out[k] = ""
+    known = {f[0]: f for f in DFIELDS}
+    given, seen = (inp.get("fields") if isinstance(inp.get("fields"), list) else (base or {}).get("fields")) or [], set()
+    fields = []
+    for f in given:
+        if not isinstance(f, dict):
+            continue
+        fid = str(f.get("id", ""))
+        if fid in seen or not (fid in known or re.match(r"^custom\d+$", fid)) or len(fields) >= 25:
+            continue
+        seen.add(fid)
+        e = {"id": fid, "on": bool(f.get("on")), "label": str(f.get("label", ""))[:256], "inline": bool(f.get("inline"))}
+        if fid.startswith("custom"):
+            e["value"] = str(f.get("value", ""))[:1024]
+        fields.append(e)
+    for fid, label, on, inline in DFIELDS:
+        if fid not in seen:
+            fields.append({"id": fid, "on": on, "label": label, "inline": inline})
+    out["fields"] = fields[:25]
+    return out
+
+
+def dcfg(name):
+    return dsan(dload().get(name, {}).get("cfg", {}), {**DISCORD_DEFAULT, "fields": None})
+
+
+def fmt_bytes(b):
+    return f"{b / 1073741824:.1f} GB" if b >= 1073741824 else f"{round(b / 1048576)} MB"
+
+
+def fmt_dur(s):
+    return (f"{s // 86400}d {s % 86400 // 3600}h" if s >= 86400 else f"{s // 3600}h {s % 3600 // 60}m" if s >= 3600 else f"{s // 60}m")
+
+
+def build_embed(name, cfg, st):
+    off = cfg["offline_text"] or "—"
+    on = st["key"] == "on"
+    p = st["props"]
+    v = {
+        "status": cfg["status_" + st["key"]],
+        "players": f"{st['online']} / {st['max']}" if st["online"] is not None else off,
+        "playerlist": (", ".join(st["names"])[:1000] or "Nadie conectado") if on and st["online"] is not None else off,
+        "tps": f"{st['tps']:.2f}" if st["tps"] is not None else ("N/D" if on else off),
+        "mspt": f"{st['mspt']:.1f} ms" if st["mspt"] is not None else ("N/D" if on else off),
+        "cpu": f"{st['cpu']}%" if st["cpu"] is not None else off,
+        "ram": fmt_bytes(st["rss"]) if st["rss"] else off,
+        "uptime": fmt_dur(st["uptime"]) if st["uptime"] is not None else off,
+        "version": st["version"] or off,
+        "address": cfg["address"] or off,
+        "gamemode": p.get("gamemode", "survival"), "difficulty": p.get("difficulty", "easy"),
+        "world": p.get("level-name", "world"),
+        "motd": (st["motd"] or p.get("motd", "") or off)[:1000],
+    }
+    ctx = {"server": name, "status": v["status"], "players": st["online"] if st["online"] is not None else "0",
+           "max": st["max"], "tps": v["tps"], "mspt": v["mspt"], "uptime": v["uptime"], "ram": v["ram"], "cpu": v["cpu"],
+           "version": v["version"], "address": v["address"], "motd": v["motd"], "playerlist": v["playerlist"]}
+    fill = lambda t: re.sub(r"\{(\w+)\}", lambda m: str(ctx.get(m.group(1), m.group(0))), t or "")
+    fields = []
+    for f in cfg["fields"]:
+        if not f["on"]:
+            continue
+        val = fill(f.get("value", "")) if f["id"].startswith("custom") else v.get(f["id"], "")
+        if f["label"].strip() and str(val).strip():
+            fields.append({"name": f["label"][:256], "value": str(val)[:1024], "inline": f["inline"]})
+    e = {"title": fill(cfg["title"])[:256] or name, "color": int(cfg["color_" + st["key"]][1:], 16), "fields": fields}
+    if fill(cfg["description"]).strip():
+        e["description"] = fill(cfg["description"])[:4000]
+    if cfg["thumbnail"]:
+        e["thumbnail"] = {"url": cfg["thumbnail"]}
+    if cfg["image"]:
+        e["image"] = {"url": cfg["image"]}
+    if cfg["footer"].strip():
+        e["footer"] = {"text": fill(cfg["footer"])[:2048]}
+    if cfg["timestamp"]:
+        e["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return e
+
+
+def discord_req(method, url, token, body=None):
+    headers = {"Content-Type": "application/json", "User-Agent": DISCORD_UA}
+    if token:
+        headers["Authorization"] = "Bot " + token
+    data = json.dumps(body).encode() if body is not None else None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method=method), timeout=10) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as e:
+            try:
+                j = json.loads(e.read())
+            except Exception:
+                j = {}
+            if e.code == 429 and attempt == 0:  # límite de peticiones: esperar lo que diga Discord
+                time.sleep(min(float(j.get("retry_after", 1)), 10))
+                continue
+            return e.code, j
+
+
+def discord_push(name, force_new=False, cfg=None):
+    """Crea el mensaje (la primera vez) o lo edita. Devuelve (ok, texto)."""
+    cfg = cfg or dcfg(name)
+    rec = dload().get(name, {})
+    token, hook, mid = rec.get("token", ""), rec.get("webhook_url", ""), rec.get("message_id")
+    try:
+        if cfg["mode"] == "webhook":
+            if not WEBHOOK_RE.match(hook or ""):
+                raise RuntimeError("falta la URL del webhook (o no es válida)")
+            base, tok = hook, None
+        else:
+            if not token or not cfg["channel_id"]:
+                raise RuntimeError("falta el token del bot o el ID del canal")
+            base, tok = f"https://discord.com/api/v10/channels/{cfg['channel_id']}/messages", None
+            tok = token
+        wanted = {f["id"] for f in cfg["fields"] if f["on"]}
+        st = collect_stats(name, wanted, cfg["tps_command"])
+        payload = {"embeds": [build_embed(name, cfg, st)], "allowed_mentions": {"parse": []}}
+        edit_url = (f"{base}/messages/{mid}" if cfg["mode"] == "webhook" else f"{base}/{mid}") if mid else None
+        if mid and force_new:
+            discord_req("DELETE", edit_url, tok)
+            mid = None
+        code, j = (None, {})
+        if mid:
+            code, j = discord_req("PATCH", edit_url, tok, payload)
+            if code == 404:  # el mensaje se borró a mano: se crea otro
+                mid = None
+        if not mid:
+            if cfg["mode"] == "webhook":
+                payload.update({k: v for k, v in (("username", cfg["webhook_name"]), ("avatar_url", cfg["webhook_avatar"])) if v})
+            code, j = discord_req("POST", base + ("?wait=true" if cfg["mode"] == "webhook" else ""), tok, payload)
+            if code in (200, 201) and j.get("id"):
+                mid = j["id"]
+        if code not in (200, 201):
+            msg = j.get("message") or f"HTTP {code}"
+            if code == 403 or code == 401:
+                msg += " (revisa el token y que el bot esté en el servidor con permiso de ver el canal, enviar mensajes e insertar enlaces)"
+            raise RuntimeError(msg)
+        dmutate(name, message_id=mid, last_error=None, last_ok=int(time.time()))
+        return True, "Mensaje actualizado"
+    except Exception as e:
+        dmutate(name, last_error=str(e), last_try=int(time.time()))
+        return False, str(e)
+
+
+def discord_worker():
+    last = {}  # servidor -> (momento, (estado, jugadores))
+    while True:
+        try:
+            for n in all_servers():
+                cfg = dcfg(n)
+                if not cfg["enabled"]:
+                    last.pop(n, None)
+                    continue
+                state, _ = unit_state(n)
+                sig = (state, None)
+                if state in BUSY_STATES:
+                    try:
+                        host, port = server_host_port(n)
+                        sig = (state, mc_ping(host, port, 2)["online"])
+                    except Exception:
+                        pass
+                now, prev = time.time(), last.get(n)
+                # cada `interval` s, o antes (mín. 10 s) si cambia el estado o entra/sale alguien
+                if prev is None or now - prev[0] >= cfg["interval"] or (sig != prev[1] and now - prev[0] >= 10):
+                    discord_push(n)
+                    last[n] = (time.time(), sig)
+        except Exception as e:
+            print("discord:", e, flush=True)
+        time.sleep(5)
+
+
+@app.get("/api/servers/<name>/discord")
+def discord_get(name):
+    server_dir(name)
+    rec = dload().get(name, {})
+    return jsonify(cfg=dcfg(name), token_set=bool(rec.get("token")), webhook_set=bool(rec.get("webhook_url")),
+                   message_id=rec.get("message_id"), last_error=rec.get("last_error"), last_ok=rec.get("last_ok"),
+                   placeholders=["server", "status", "players", "max", "tps", "mspt", "uptime", "ram", "cpu", "version", "address", "motd", "playerlist"])
+
+
+@app.put("/api/servers/<name>/discord")
+def discord_put(name):
+    server_dir(name)
+    body = request.json or {}
+    ch = {"cfg": dsan(body.get("cfg"), dcfg(name))}
+    if body.get("clear_token"):
+        ch["token"] = ""
+    if str(body.get("token", "")).strip():
+        ch["token"] = str(body["token"]).strip()
+    hook = str(body.get("webhook_url", "")).strip()
+    if hook:
+        if not WEBHOOK_RE.match(hook):
+            return jsonify(error="la URL del webhook no es válida"), 400
+        ch["webhook_url"] = hook
+    if body.get("clear_webhook"):
+        ch["webhook_url"] = ""
+    dmutate(name, **ch)
+    return jsonify(ok=True)
+
+
+_prev_cache = {}
+
+
+@app.post("/api/servers/<name>/discord/preview")
+def discord_preview(name):
+    """Vista previa con la configuración sin guardar. Las estadísticas se cachean 15 s."""
+    server_dir(name)
+    cfg = dsan((request.json or {}).get("cfg"), dcfg(name))
+    c = _prev_cache.get(name)
+    if c and time.time() - c[0] < 15:
+        st = c[1]
+    else:
+        st = collect_stats(name, {"playerlist", "tps", "mspt"}, cfg["tps_command"])
+        _prev_cache[name] = (time.time(), st)
+    return jsonify(embed=build_embed(name, cfg, st), rcon_error=st.get("rcon_error"))
+
+
+@app.post("/api/servers/<name>/discord/send")
+def discord_send(name):
+    server_dir(name)
+    ok, msg = discord_push(name, force_new=bool((request.json or {}).get("new")))
+    return (jsonify(ok=True, message=msg) if ok else (jsonify(error=msg), 502))
+
+
 # ================================================================ logs (SSE)
 def sse(obj):
     return "data: " + json.dumps(obj) + "\n\n"
 
 
+MONTHS_ES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"]
+MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+_LOGLINE = re.compile(r"^\[([^\]]+)\] (\[Server thread/INFO\](?: \[[^\]]*\])?):")
+
+
+def log_style(name):
+    """Mira el final de latest.log y devuelve (muestra de hora, cabecera) de una línea del hilo del servidor,
+    para que lo que anota el panel (say, avisos) tenga EXACTAMENTE el mismo formato que Minecraft."""
+    try:
+        with open(ROOT / name / "logs" / "latest.log", "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 65536))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None, "[Server thread/INFO]"
+    best = None
+    for l in reversed(lines):
+        m = _LOGLINE.match(l)
+        if m:
+            if "MinecraftServer" in m.group(2):
+                return m.group(1), m.group(2)
+            best = best or m
+    return (best.group(1), best.group(2)) if best else (None, "[Server thread/INFO]")
+
+
+def fmt_now(sample):
+    """Hora actual con el mismo formato que la muestra del log (p. ej. 05dic2026 16:34:21.826, 2026-12-05 16:34:21 o 16:34:21)."""
+    t = time.time()
+    lt, ms = time.localtime(t), int(t % 1 * 1000)
+    hms = time.strftime("%H:%M:%S", lt)
+    sample = sample or ""
+    m = re.match(r"^\d{2}([A-Za-z.]{3,5})\d{4} \d{2}:\d{2}:\d{2}(\.\d+)?$", sample)
+    if m:
+        es = m.group(1).lower().rstrip(".") in [x.lower() for x in MONTHS_ES] + ["sep"]
+        mon = (MONTHS_ES if es else MONTHS_EN)[lt.tm_mon - 1]
+        return f"{lt.tm_mday:02d}{mon}{lt.tm_year} {hms}" + (f".{ms:03d}" if m.group(2) else "")
+    m = re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$", sample)
+    if m:
+        return time.strftime("%Y-%m-%d ", lt) + hms + (f".{ms:03d}" if m.group(1) else "")
+    return hms + (f".{ms:03d}" if re.match(r"^\d{2}:\d{2}:\d{2}\.\d+$", sample) else "")
+
+
 def panel_log(name, who, text):
-    """Anota en logs/panel.log lo que se difunde con tellraw: Minecraft solo registra el chat y el say, no el tellraw."""
+    """Anota en logs/panel.log lo que se difunde con tellraw (Minecraft solo registra el chat y el say, no el tellraw),
+    con el mismo formato que las líneas de latest.log (hora, hilo, logger)."""
     try:
         d = ROOT / name / "logs"
         d.mkdir(exist_ok=True)
@@ -1041,8 +1593,9 @@ def panel_log(name, who, text):
         if f.exists() and f.stat().st_size > 1_000_000:   # rotación sencilla
             f.replace(d / "panel-old.log")
         text = re.sub("§.", "", text).replace("\n", " ")
+        sample, header = log_style(name)
         with open(f, "a", encoding="utf-8") as fh:
-            fh.write(f"[{time.strftime('%H:%M:%S')}] [{who}/INFO]: {text}\n")
+            fh.write(f"[{fmt_now(sample)}] {header}: {text}\n")
     except OSError:
         pass
 
@@ -1246,6 +1799,8 @@ if __name__ == "__main__":
     from waitress import serve
     psutil.cpu_percent(None)
     threading.Thread(target=fake_watcher, daemon=True).start()
+    threading.Thread(target=discord_worker, daemon=True).start()
+    threading.Thread(target=tps_worker, daemon=True).start()
     hosts = CFG.get("host", "0.0.0.0")
     hosts = [hosts] if isinstance(hosts, str) else list(hosts)
     if not any(h in ("0.0.0.0", "::", "") for h in hosts) and "127.0.0.1" not in hosts:
