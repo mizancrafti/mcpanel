@@ -11,10 +11,10 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>'
 const J = {'Content-Type': 'application/json'};
 let logTimer = null, cur = null, tab = 'console', es = null, es2 = null, path = '', ed = null, cfgPath = null;
 const JSONX = ['json', 'json5', 'jsonc'];
-const SLUG = {console:'consola', logs:'logs', crashes:'crashes', files:'archivos', props:'propiedades', mods:'mods', players:'jugadores', fake:'cerrado'};
+const SLUG = {console:'consola', logs:'logs', crashes:'crashes', files:'archivos', props:'propiedades', mods:'mods', players:'jugadores', discord:'discord', fake:'cerrado'};
 const TAB_OF = Object.fromEntries(Object.entries(SLUG).map(([k, v]) => [v, k]));
 const ic = (n, cls = '') => `<svg class="ic ${cls}"><use href="#i-${n}"/></svg>`;
-const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', fake:'Servidor cerrado'};
+const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', discord:'Discord', fake:'Servidor cerrado'};
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
@@ -29,6 +29,8 @@ const size = b => b > 1048576 ? (b/1048576).toFixed(1)+' MB' : b > 1024 ? Math.r
 const put = (p, content) => api(`/api/servers/${cur}/fs/file`, {method:'PUT', headers:J, body:JSON.stringify({path:p, content})});
 const getf = p => api(`/api/servers/${cur}/fs/file?path=${encodeURIComponent(p)}`);
 
+const tpsTxt = x => Number(x).toFixed(1);
+const tpsColor = x => x >= 18 ? '#3fb950' : x >= 15 ? '#d29922' : '#f85149';
 // ================================================================ cabecera + lista
 async function refresh() {
   try {
@@ -41,10 +43,12 @@ async function refresh() {
     $('#s-load').textContent = s.load.map(x => x.toFixed(2)).join(' ');
     $('#s-up').textContent = dur(s.uptime);
     const list = await api('/api/servers');
+    const me = list.find(v => v.name === cur);
+    if ($('#tps-live')) $('#tps-live').innerHTML = me && me.tps != null ? `TPS <b style="color:${tpsColor(me.tps)}">${tpsTxt(me.tps)}</b>${me.mspt != null ? ' · ' + me.mspt + ' ms/tick' : ''}` : '';
     $('#servers').innerHTML = list.map(v => `
       <div class="srv ${v.name === cur ? 'sel' : ''}" data-n="${esc(v.name)}" onclick="pick(this.dataset.n)">
         <span class="dot ${v.state}"></span><b>${esc(v.name)}</b>
-        <small>${v.state}${v.fake ? ' · cartel «cerrado» activo' : ''}${v.stats ? ' · ' + mb(v.stats.rss) + ' · CPU ' + v.stats.cpu + '% · ' + dur(v.stats.uptime) : ''}</small>
+        <small>${v.state}${v.fake ? ' · cartel «cerrado» activo' : ''}${v.tps != null ? ' · TPS ' + tpsTxt(v.tps) : ''}${v.stats ? ' · ' + mb(v.stats.rss) + ' · CPU ' + v.stats.cpu + '% · ' + dur(v.stats.uptime) : ''}</small>
       </div>`).join('');
   } catch (e) { console.error(e); }
 }
@@ -84,11 +88,11 @@ function render() {
   $('#main').innerHTML = `
     <div class="bar"><b style="font-size:16px">${esc(cur)}</b>
       <button class="ctl b-start" onclick="ctl('start')">${ic('play')}Encender</button><button class="ctl b-restart" onclick="ctl('restart')">${ic('restart')}Reiniciar</button><button class="ctl b-stop" onclick="ctl('stop')">${ic('stop')}Apagar</button><button class="ctl b-kill" onclick="killIt()" title="Mata el proceso a la fuerza (SIGKILL), sin guardar el mundo">${ic('skull')}Matar</button>
-      <span class="mut" id="info"></span></div>
+      <span class="mut" id="info"></span><span class="mut" id="tps-live"></span></div>
     <div class="bar tabs">${Object.entries(TABS).map(([k, v]) => `<button class="${k===tab?'on':''}" onclick="setTab('${k}')">${v}</button>`).join('')}</div>
     <div id="tab"></div>`;
   api(`/api/servers/${cur}/info`).then(i => $('#info').textContent = `puerto ${i.port || '?'} · ${i.players || 'sin RCON / apagado'}`).catch(e => $('#info').textContent = e.message);
-  ({console:tabConsole, logs:tabLogs, crashes:tabCrashes, files:tabFiles, props:tabProps, mods:tabMods, players:tabPlayers, fake:tabFake})[tab]()
+  ({console:tabConsole, logs:tabLogs, crashes:tabCrashes, files:tabFiles, props:tabProps, mods:tabMods, players:tabPlayers, discord:tabDiscord, fake:tabFake})[tab]()
     .catch?.(e => $('#tab').innerHTML = `<p class="err">${esc(e.message)}</p>`);
 }
 async function killIt() {
@@ -462,8 +466,11 @@ function tomlForm(el, src) {
 // ================================================================ pestañas
 function tabConsole() {
   $('#tab').innerHTML = `<pre id="log"></pre>
-    <div class="bar" style="margin-top:8px"><input type="text" id="cmd" placeholder="comando (sin /), ej: say hola" style="flex:1" autocomplete="off" onkeydown="cmdKey(event)">
+    <div class="bar" style="margin-top:8px"><div class="acw"><div id="ac" class="ac" hidden></div><input type="text" id="cmd" placeholder="comando (sin /), ej: say hola · Tab autocompleta" style="width:100%" autocomplete="off" spellcheck="false" onkeydown="cmdKey(event)" oninput="acUpdate()" onblur="setTimeout(acClose, 120)"></div>
     <button onclick="sendCmd()">Enviar</button><label class="mut"><input type="checkbox" id="auto" checked> auto-scroll</label></div>`;
+  acItems = []; acSel = -1; acPlayersAt = 0; acPlayers = [];
+  $('#log').addEventListener('mouseup', () => { if (!String(getSelection()).length) focusCmd(); });
+  setTimeout(focusCmd, 0);
   histLoad();
   const log = $('#log');
   const show = e => {
@@ -491,9 +498,100 @@ function histAdd(cmd) {
   try { localStorage.setItem(histKey(), JSON.stringify(hist)); } catch {}
   hpos = hist.length; hdraft = '';
 }
+// ---------- autocompletado de comandos (árbol de comandos de Minecraft + jugadores conectados + historial)
+const T_ = {}; T_['@T'] = T_;                       // texto libre: se queda en el mismo nodo
+const P_ = nx => ({'@P': nx || {}});                // jugador / selector (@a, @p, @r, @s, @e)
+const L_ = (arr, nx) => Object.fromEntries(arr.map(k => [k, nx || {}]));
+const GAMERULES = ['announceAdvancements','blockExplosionDropDecay','commandBlockOutput','disableElytraMovementCheck','disableRaids','doDaylightCycle','doEntityDrops','doFireTick','doImmediateRespawn','doInsomnia','doLimitedCrafting','doMobLoot','doMobSpawning','doPatrolSpawning','doTileDrops','doTraderSpawning','doWardenSpawning','doWeatherCycle','drowningDamage','enderPearlsVanishOnDeath','fallDamage','fireDamage','forgiveDeadPlayers','freezeDamage','globalSoundEvents','keepInventory','lavaSourceConversion','logAdminCommands','maxCommandChainLength','maxEntityCramming','minecartMaxSpeed','mobExplosionDropDecay','mobGriefing','naturalRegeneration','playersSleepingPercentage','randomTickSpeed','reducedDebugInfo','sendCommandFeedback','showDeathMessages','snowAccumulationHeight','spawnRadius','spectatorsGenerateChunks','tntExplodes','tntExplosionDropDecay','universalAnger','waterSourceConversion'];
+const GMODES = ['survival', 'creative', 'adventure', 'spectator'];
+const TREE = {
+  say: T_, me: T_, tellraw: P_(), msg: P_(T_), tell: P_(T_), w: P_(T_), teammsg: T_, tm: T_,
+  title: P_(L_(['title', 'subtitle', 'actionbar', 'clear', 'reset', 'times'])),
+  gamemode: L_(GMODES, P_()), defaultgamemode: L_(GMODES),
+  difficulty: L_(['peaceful', 'easy', 'normal', 'hard']),
+  time: {set: L_(['day', 'night', 'noon', 'midnight']), add: {}, query: L_(['daytime', 'gametime', 'day'])},
+  weather: L_(['clear', 'rain', 'thunder']),
+  gamerule: L_(GAMERULES, L_(['true', 'false'])),
+  tp: P_(P_()), teleport: P_(P_()), give: P_(), clear: P_(), kill: P_(), kick: P_(T_), ban: P_(T_), pardon: P_(), op: P_(), deop: P_(),
+  'ban-ip': {}, 'pardon-ip': {}, banlist: L_(['ips', 'players']),
+  whitelist: {add: P_(), remove: P_(), list: {}, on: {}, off: {}, reload: {}},
+  effect: {give: P_(), clear: P_()},
+  experience: {add: P_(), set: P_(), query: P_()}, xp: {add: P_(), set: P_(), query: P_()},
+  enchant: P_(), spawnpoint: P_(), setworldspawn: {}, attribute: P_(), recipe: {give: P_(), take: P_()},
+  advancement: {grant: P_(L_(['everything', 'only', 'from', 'through', 'until'])), revoke: P_(L_(['everything', 'only', 'from', 'through', 'until']))},
+  'save-all': L_(['flush']), 'save-on': {}, 'save-off': {}, stop: {}, list: L_(['uuids']), seed: {}, reload: {}, help: {}, publish: {},
+  worldborder: {add: {}, set: {}, get: {}, center: {}, damage: L_(['amount', 'buffer']), warning: L_(['distance', 'time'])},
+  scoreboard: {objectives: L_(['list', 'add', 'remove', 'setdisplay', 'modify']), players: L_(['list', 'set', 'add', 'remove', 'reset', 'enable', 'operation', 'get'])},
+  locate: L_(['structure', 'biome', 'poi']), datapack: L_(['enable', 'disable', 'list']),
+  tick: L_(['query', 'rate', 'freeze', 'unfreeze', 'step', 'sprint']), bossbar: L_(['add', 'get', 'list', 'remove', 'set']),
+  data: L_(['get', 'merge', 'modify', 'remove']), forceload: L_(['add', 'remove', 'query']),
+  execute: L_(['as', 'at', 'if', 'unless', 'run', 'store', 'positioned', 'in', 'align', 'anchored', 'facing', 'rotated']),
+  fill: {}, setblock: {}, summon: {}, function: {}, particle: {}, playsound: {}, spreadplayers: {}, clone: {}, item: L_(['replace', 'modify']),
+  tps: {}, forge: L_(['tps', 'entity', 'generate', 'dimensions', 'mods', 'track']), neoforge: L_(['tps', 'entity', 'generate', 'dimensions', 'mods', 'track', 'dump']),
+  perf: L_(['start', 'stop']), jfr: L_(['start', 'stop']), debug: L_(['start', 'stop', 'function']),
+};
+const SELECTORS = ['@a', '@p', '@r', '@s', '@e'];
+let acPlayers = [], acPlayersAt = 0, acSel = -1, acItems = [], acStart = 0;
+async function acFetchPlayers() {
+  if (Date.now() - acPlayersAt < 15000) return;
+  acPlayersAt = Date.now();
+  try { acPlayers = (await api(`/api/servers/${cur}/online`)).players || []; acRender(); } catch {}
+}
+function acCompute(text) { // -> {start, items:[{v, more}]} o null
+  const lead = text.startsWith('/') ? 1 : 0, t = text.slice(lead);
+  const m = /^([\s\S]*?)(\S*)$/.exec(t), head = m[1], word = m[2];
+  const toks = head.split(/\s+/).filter(Boolean);
+  let node = TREE, root = true;
+  for (const tk of toks) {
+    if (!node) return null;
+    let nx = Object.prototype.hasOwnProperty.call(node, tk) ? node[tk] : undefined;
+    if (nx === undefined && !root) nx = node['@P'] !== undefined ? node['@P'] : node['@T'];
+    if (nx === undefined) return null;
+    node = nx; root = false;
+  }
+  const has = n => n && (Object.keys(n).length > 0);
+  const lw = word.toLowerCase(), items = [];
+  for (const [k, nx] of Object.entries(node)) if (!k.startsWith('@') && k.toLowerCase().startsWith(lw)) items.push({v: k, more: has(nx)});
+  if (node['@P']) {
+    if (cur && tab === 'console') acFetchPlayers();
+    for (const p of [...SELECTORS, ...acPlayers]) if (p.toLowerCase().startsWith(lw)) items.push({v: p, more: has(node['@P'])});
+  }
+  const list = items.filter(i => i.v !== word || i.more).slice(0, 12);
+  return {start: lead + head.length, items: list};
+}
+function acUpdate() {
+  const i = $('#cmd'); if (!i) return;
+  const text = i.value; let r = text.trim() ? acCompute(text) : null;
+  if ((!r || !r.items.length) && text.trim()) { // sin sugerencias del árbol: comandos del historial que empiecen igual
+    const h = [...new Set(hist.slice().reverse())].filter(x => x.length > text.length && x.toLowerCase().startsWith(text.toLowerCase())).slice(0, 6);
+    r = h.length ? {start: 0, items: h.map(v => ({v, more: false}))} : null;
+  }
+  acItems = r ? r.items : []; acStart = r ? r.start : 0; acSel = -1; acRender();
+}
+function acRender() {
+  const box = $('#ac'); if (!box) return;
+  if (!acItems.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = acItems.map((it, n) => `<div class="${n === acSel ? 'on' : ''}" data-n="${n}">${esc(it.v)}</div>`).join('');
+  box.querySelectorAll('div').forEach(d => d.onmousedown = e => { e.preventDefault(); acAccept(+d.dataset.n); });
+  const on = box.querySelector('.on'); if (on) on.scrollIntoView({block: 'nearest'});
+}
+function acAccept(n) {
+  const it = acItems[n]; if (!it) return;
+  const i = $('#cmd'); i.value = i.value.slice(0, acStart) + it.v + (it.more ? ' ' : '');
+  i.focus(); i.setSelectionRange(i.value.length, i.value.length); acUpdate();
+}
+const acClose = () => { acItems = []; acSel = -1; acRender(); };
 function cmdKey(e) {
   if (e.isComposing) return;
-  if (e.key === 'Enter') { sendCmd(); return; }
+  const open = acItems.length > 0;
+  if (open && e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); acAccept(acSel >= 0 ? acSel : 0); return; }
+  if (open && e.key === 'Escape') { e.preventDefault(); acClose(); return; }
+  if (open && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    e.preventDefault(); const n = acItems.length;
+    acSel = e.key === 'ArrowDown' ? (acSel + 1) % n : (acSel <= 0 ? n - 1 : acSel - 1); acRender(); return;
+  }
+  if (e.key === 'Enter') { if (open && acSel >= 0) { e.preventDefault(); acAccept(acSel); return; } acClose(); sendCmd(); return; }
   if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();
   const i = e.target;
@@ -515,7 +613,16 @@ async function sendCmd() {
     const r = await api(`/api/servers/${cur}/cmd`, {method:'POST', headers:J, body:JSON.stringify({cmd})});
     if (r.output) $('#log').insertAdjacentHTML('beforeend', esc(r.output) + '\n');
   } catch (e) { $('#log').insertAdjacentHTML('beforeend', '[error] ' + esc(e.message) + '\n'); }
+  if ($('#auto') && $('#auto').checked) $('#log').scrollTop = $('#log').scrollHeight;
+  focusCmd();
 }
+const focusCmd = () => { const i = $('#cmd'); if (i && tab === 'console') i.focus({preventScroll: true}); };
+// escribir en cualquier parte de la consola (o hacer clic en el log sin seleccionar texto) lleva el foco a la barra de comandos
+document.addEventListener('keydown', e => {
+  if (tab !== 'console' || !$('#cmd') || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+  if (e.target.closest('input, textarea, select, [contenteditable]')) return;
+  $('#cmd').focus();
+});
 
 async function tabCrashes() {
   const l = await api(`/api/servers/${cur}/crashes`);
@@ -679,6 +786,102 @@ async function showPlayer(u) {
 }
 
 // ---------- servidor «cerrado»
+// ---------- Discord: un embed con el estado del servidor que el bot EDITA (no manda uno nuevo cada vez)
+const DC_NAMES = {status:'Estado', players:'Jugadores', playerlist:'Lista de jugadores', tps:'TPS', mspt:'MSPT', cpu:'CPU', ram:'RAM', uptime:'Tiempo activo', version:'Versión', address:'IP / dirección', gamemode:'Modo de juego', difficulty:'Dificultad', world:'Mundo', motd:'MOTD'};
+let dcT = null;
+function dcMd(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`(.+?)`/g, '<code>$1</code>').replace(/\n/g, '<br>'); }
+function dcEmbedHtml(e) {
+  const col = '#' + (e.color || 0).toString(16).padStart(6, '0');
+  return `<div class="dce" style="border-left-color:${col}"><div class="dce-in"><div class="dce-main">
+    ${e.title ? `<div class="dce-t">${dcMd(e.title)}</div>` : ''}${e.description ? `<div class="dce-d">${dcMd(e.description)}</div>` : ''}
+    <div class="dce-f">${(e.fields || []).map(f => `<div class="${f.inline ? 'in' : ''}"><b>${dcMd(f.name)}</b><div>${dcMd(f.value)}</div></div>`).join('')}</div></div>
+    ${e.thumbnail ? `<img class="dce-th" src="${esc(e.thumbnail.url)}" alt="">` : ''}</div>
+    ${e.image ? `<img class="dce-im" src="${esc(e.image.url)}" alt="">` : ''}
+    ${e.footer || e.timestamp ? `<div class="dce-ft">${esc((e.footer && e.footer.text) || '')}${e.footer && e.timestamp ? ' • ' : ''}${e.timestamp ? new Date(e.timestamp).toLocaleString() : ''}</div>` : ''}</div>`;
+}
+function dcRowHtml(f) {
+  const custom = f.id.startsWith('custom');
+  return `<div class="prow dcf" data-id="${esc(f.id)}"><label style="width:200px">${custom ? 'Campo personalizado' : esc(DC_NAMES[f.id] || f.id)}</label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <input type="checkbox" class="f-on" ${f.on ? 'checked' : ''} title="Mostrar">
+    <input type="text" class="f-label" value="${esc(f.label)}" placeholder="Título del campo" style="width:170px">
+    ${custom ? `<input type="text" class="f-value" value="${esc(f.value || '')}" placeholder="Valor (admite {players}, {tps}...)" style="width:240px">` : ''}
+    <label class="mut"><input type="checkbox" class="f-inline" ${f.inline ? 'checked' : ''}> en línea</label>
+    <span class="al"><button type="button" onclick="dcMove(this,-1)" title="Subir">↑</button><button type="button" onclick="dcMove(this,1)" title="Bajar">↓</button>${custom ? '<button type="button" onclick="dcDel(this)" title="Quitar">✕</button>' : ''}</span></div></div>`;
+}
+function dcMove(b, d) { const r = b.closest('.dcf'), o = d < 0 ? r.previousElementSibling : r.nextElementSibling; if (!o) return; d < 0 ? r.parentNode.insertBefore(r, o) : r.parentNode.insertBefore(o, r); dcPreviewSoon(); }
+function dcDel(b) { b.closest('.dcf').remove(); dcPreviewSoon(); }
+function dcAdd() {
+  const used = [...document.querySelectorAll('.dcf')].map(r => r.dataset.id); let n = 1; while (used.includes('custom' + n)) n++;
+  $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: 'custom' + n, on: true, label: '', value: '', inline: true})); dcPreviewSoon();
+}
+function dcCollect() {
+  const v = id => $('#dc-' + id).value, c = id => $('#dc-' + id).checked;
+  const cfg = {enabled: c('enabled'), mode: v('mode'), channel_id: v('channel_id'), interval: +v('interval') || 60,
+    title: v('title'), description: v('description'), color_on: v('color_on'), color_off: v('color_off'), color_starting: v('color_starting'),
+    status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
+    thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
+    offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar: v('webhook_avatar')};
+  cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, label: r.querySelector('.f-label').value,
+    inline: r.querySelector('.f-inline').checked, ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {})}));
+  return cfg;
+}
+async function dcPreview() {
+  if (!$('#dc-pv')) return;
+  try {
+    const r = await api(`/api/servers/${cur}/discord/preview`, {method:'POST', headers:J, body:JSON.stringify({cfg: dcCollect()})});
+    if ($('#dc-pv')) { $('#dc-pv').innerHTML = dcEmbedHtml(r.embed); $('#dc-pvn').textContent = r.rcon_error ? 'RCON: ' + r.rcon_error + ' (TPS y lista de jugadores no disponibles)' : ''; }
+  } catch (e) { if ($('#dc-pv')) $('#dc-pv').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+function dcPreviewSoon() { clearTimeout(dcT); dcT = setTimeout(dcPreview, 500); }
+async function dcSave(quiet) {
+  const body = {cfg: dcCollect(), token: $('#dc-token').value, webhook_url: $('#dc-webhook').value, clear_token: $('#dc-clrtok') && $('#dc-clrtok').checked};
+  await api(`/api/servers/${cur}/discord`, {method:'PUT', headers:J, body:JSON.stringify(body)});
+  if (!quiet) { alert('Guardado'); tabDiscord(); }
+}
+async function dcSend(isNew) {
+  if (isNew && !confirm('¿Borrar el mensaje actual y crear uno nuevo? (cambiará su posición en el canal)')) return;
+  await dcSave(true);
+  const b = $('#dc-st'); b.textContent = 'Enviando...'; b.className = 'mut';
+  try { const r = await api(`/api/servers/${cur}/discord/send`, {method:'POST', headers:J, body:JSON.stringify({new: !!isNew})}); alert(r.message); }
+  catch (e) { alert('Error: ' + e.message); }
+  tabDiscord();
+}
+async function tabDiscord() {
+  const d = await api(`/api/servers/${cur}/discord`), c = d.cfg;
+  const t = (id, label, val, ph = '', w = 360) => `<div class="prow"><label>${label}</label><div class="f"><input type="text" id="dc-${id}" value="${esc(val)}" placeholder="${esc(ph)}" style="width:${w}px;max-width:100%"></div></div>`;
+  const ck = (id, label, on) => `<div class="prow"><label>${label}</label><div class="f"><input type="checkbox" id="dc-${id}" ${on ? 'checked' : ''}></div></div>`;
+  const col = (id, label, val) => `<div class="prow"><label>${label}</label><div class="f"><input type="color" id="dc-${id}" value="${esc(val)}"></div></div>`;
+  $('#tab').innerHTML = `<div class="split dcs"><div class="rr" style="max-width:760px">
+    <p class="mut" style="margin-top:0">Un embed en Discord con el estado del servidor. El bot <b>edita siempre el mismo mensaje</b> (si lo borras, crea otro). Se actualiza cada cierto tiempo y al momento si el servidor se enciende/apaga o entra o sale alguien.</p>
+    <div id="dc-st" class="${d.last_error ? 'err' : 'mut'}">${d.last_error ? 'Último error: ' + esc(d.last_error) : d.last_ok ? 'Última actualización correcta: ' + new Date(d.last_ok * 1000).toLocaleString() : 'Aún no se ha enviado nada.'}${d.message_id ? ' · mensaje ' + esc(d.message_id) : ''}</div>
+    <h4>Conexión</h4>
+    ${ck('enabled', 'Activado', c.enabled)}
+    <div class="prow"><label>Modo</label><div class="f"><select id="dc-mode"><option value="bot" ${c.mode === 'bot' ? 'selected' : ''}>Bot (token + canal)</option><option value="webhook" ${c.mode === 'webhook' ? 'selected' : ''}>Webhook del canal</option></select></div></div>
+    <div class="prow"><label>Token del bot<small>Discord Developer Portal → tu aplicación → Bot. No se muestra una vez guardado. Invita al bot con permisos de ver canal, enviar mensajes e insertar enlaces.</small></label><div class="f"><input type="text" id="dc-token" autocomplete="off" placeholder="${d.token_set ? '•••••• guardado (déjalo vacío para conservarlo)' : 'pega aquí el token'}" style="width:360px;max-width:100%">${d.token_set ? ' <label class="mut"><input type="checkbox" id="dc-clrtok"> borrar</label>' : ''}</div></div>
+    ${t('channel_id', 'ID del canal<small>Activa el modo desarrollador en Discord → clic derecho en el canal → Copiar ID</small>', c.channel_id, '123456789012345678', 240)}
+    <div class="prow"><label>URL del webhook<small>Solo en modo webhook (Ajustes del canal → Integraciones). No se muestra una vez guardada.</small></label><div class="f"><input type="text" id="dc-webhook" autocomplete="off" placeholder="${d.webhook_set ? '•••••• guardada (déjalo vacío para conservarla)' : 'https://discord.com/api/webhooks/...'}" style="width:360px;max-width:100%"></div></div>
+    ${t('webhook_name', 'Nombre del webhook', c.webhook_name, 'solo modo webhook', 240)}${t('webhook_avatar', 'Avatar del webhook (URL)', c.webhook_avatar, 'https://...')}
+    <div class="prow"><label>Actualizar cada (segundos)<small>Mínimo 15. Cada actualización con TPS o lista de jugadores abre una conexión RCON.</small></label><div class="f"><input type="number" id="dc-interval" min="15" max="3600" value="${c.interval}" style="width:100px"></div></div>
+    <h4>Aspecto</h4>
+    ${t('title', 'Título', c.title, '{server}')}
+    <div class="prow"><label>Descripción<small>Marcadores: ${d.placeholders.map(p => '{' + p + '}').join(' ')}</small></label><div class="f"><textarea id="dc-description" class="mini" style="max-width:420px">${esc(c.description)}</textarea></div></div>
+    ${col('color_on', 'Color (encendido)', c.color_on)}${col('color_starting', 'Color (iniciando)', c.color_starting)}${col('color_off', 'Color (apagado)', c.color_off)}
+    ${t('status_on', 'Texto «encendido»', c.status_on, '', 240)}${t('status_starting', 'Texto «iniciando»', c.status_starting, '', 240)}${t('status_off', 'Texto «apagado»', c.status_off, '', 240)}
+    ${t('thumbnail', 'Miniatura (URL de imagen)', c.thumbnail, 'https://...')}${t('image', 'Imagen grande (URL)', c.image, 'https://...')}
+    ${t('footer', 'Pie', c.footer, 'MC Panel')}${ck('timestamp', 'Mostrar hora de la actualización', c.timestamp)}
+    ${t('address', 'IP / dirección a mostrar', c.address, 'mc.midominio.com', 240)}${t('offline_text', 'Texto de los datos con el servidor apagado', c.offline_text, '—', 120)}
+    ${t('tps_command', 'Comando de TPS<small>Vacío = automático (forge tps, neoforge tps, tps, tick query). Fabric solo tiene TPS con un mod como Carpet.</small>', c.tps_command, 'auto', 200)}
+    <h4>Campos (marca, renombra y ordena)</h4>
+    <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
+    <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button></div>
+    <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>
+  </div>
+  <div class="rr dcpv"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4><div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div></div>`;
+  const form = document.querySelector('.dcs > .rr');
+  form.addEventListener('input', dcPreviewSoon); form.addEventListener('change', dcPreviewSoon);
+  dcPreview();
+}
+
 async function tabFake() {
   const f = await api(`/api/servers/${cur}/fake`);
   $('#tab').innerHTML = `<p>Cuando el servidor está apagado, el panel escucha en el puerto <b>${esc(f.port)}</b> y muestra este mensaje en la lista de servidores de Minecraft. Estado: <b>${f.running ? 'activo ahora mismo' : 'inactivo (servidor encendido o desactivado)'}</b>.</p>
