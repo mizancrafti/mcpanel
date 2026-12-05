@@ -462,8 +462,9 @@ function tomlForm(el, src) {
 // ================================================================ pestañas
 function tabConsole() {
   $('#tab').innerHTML = `<pre id="log"></pre>
-    <div class="bar" style="margin-top:8px"><input type="text" id="cmd" placeholder="comando (sin /), ej: say hola" style="flex:1" onkeydown="if(event.key==='Enter')sendCmd()">
+    <div class="bar" style="margin-top:8px"><input type="text" id="cmd" placeholder="comando (sin /), ej: say hola" style="flex:1" autocomplete="off" onkeydown="cmdKey(event)">
     <button onclick="sendCmd()">Enviar</button><label class="mut"><input type="checkbox" id="auto" checked> auto-scroll</label></div>`;
+  histLoad();
   const log = $('#log');
   const show = e => {
     JSON.parse(e.data).forEach(l => log.insertAdjacentHTML('beforeend', esc(l) + '\n'));
@@ -477,8 +478,38 @@ function tabConsole() {
   es2.onmessage = show;
   return Promise.resolve();
 }
+// ---------- historial de comandos (flechas ↑ ↓ como en una terminal; se guarda en el navegador, por servidor)
+let hist = [], hpos = 0, hdraft = '';
+const histKey = () => 'mcpanel.history.' + cur;
+function histLoad() {
+  try { hist = JSON.parse(localStorage.getItem(histKey()) || '[]').filter(x => typeof x === 'string'); } catch { hist = []; }
+  hpos = hist.length; hdraft = '';
+}
+function histAdd(cmd) {
+  if (hist[hist.length - 1] !== cmd) hist.push(cmd);
+  hist = hist.slice(-100);
+  try { localStorage.setItem(histKey(), JSON.stringify(hist)); } catch {}
+  hpos = hist.length; hdraft = '';
+}
+function cmdKey(e) {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') { sendCmd(); return; }
+  if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  const i = e.target;
+  if (!hist.length) return;
+  if (e.key === 'ArrowUp') {
+    if (hpos === hist.length) hdraft = i.value;   // guarda lo que estabas escribiendo
+    if (hpos > 0) hpos--;
+  } else {
+    if (hpos >= hist.length) return;
+    hpos++;
+  }
+  i.value = hpos === hist.length ? hdraft : hist[hpos];
+  i.setSelectionRange(i.value.length, i.value.length);
+}
 async function sendCmd() {
-  const i = $('#cmd'), cmd = i.value.trim(); if (!cmd) return; i.value = '';
+  const i = $('#cmd'), cmd = i.value.trim(); if (!cmd) return; i.value = ''; histAdd(cmd);
   $('#log').insertAdjacentHTML('beforeend', '&gt; ' + esc(cmd) + '\n');
   try {
     const r = await api(`/api/servers/${cur}/cmd`, {method:'POST', headers:J, body:JSON.stringify({cmd})});
