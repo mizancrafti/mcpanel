@@ -648,6 +648,56 @@ def player(name, uuid):
     abort(404, "sin datos de jugador")
 
 
+PLAYER_FILES = [("playerdata", ".dat"), ("playerdata", ".dat_old"), ("players/data", ".dat"), ("players/data", ".dat_old")]
+PLAYER_STATS = [("stats", ".json"), ("players/stats", ".json")]
+PLAYER_ADV = [("advancements", ".json"), ("players/advancements", ".json")]
+
+
+def usercache_name(name, u):
+    try:
+        for e in json.loads((server_dir(name) / "usercache.json").read_text(encoding="utf-8")):
+            if e["uuid"].lower() == u:
+                return e["name"]
+    except Exception:
+        pass
+    return None
+
+
+@app.delete("/api/servers/<name>/players/<uuid>")
+def player_delete(name, uuid):
+    """Borra los datos de un jugador (inventario, ender chest, posición...; opcionalmente estadísticas y logros).
+    No se elimina nada del disco: los archivos se mueven a <servidor>/.panel-trash/jugadores/ para poder recuperarlos."""
+    if not UUID_RE.match(uuid):
+        abort(400)
+    d, u = server_dir(name), uuid.lower()
+    state, _ = unit_state(name)
+    if state in BUSY_STATES:  # con el servidor encendido solo se borra a quien no está conectado (si no, se volverían a crear al guardar)
+        st = collect_stats(name, {"playerlist"})
+        if st["key"] == "starting":
+            return jsonify(error="el servidor está arrancando: espera a que termine o apágalo"), 409
+        if st["key"] == "on":
+            who = usercache_name(name, u)
+            if who and who in st["names"]:
+                return jsonify(error=f"{who} está conectado: expúlsalo o apaga el servidor (al guardar se volverían a crear sus datos)"), 409
+            if (st["online"] or 0) > len(st["names"]):
+                return jsonify(error="no puedo comprobar si está conectado (el servidor no da la lista de jugadores): apaga el servidor antes"), 409
+    world = d / read_props(d).get("level-name", "world")
+    want = list(PLAYER_FILES)
+    if request.args.get("stats") == "1":
+        want += PLAYER_STATS
+    if request.args.get("advancements") == "1":
+        want += PLAYER_ADV
+    found = [(world / sub / (u + ext), f"{sub}/{u}{ext}") for sub, ext in want if (world / sub / (u + ext)).is_file()]
+    if not found:
+        return jsonify(error="ese jugador no tiene datos guardados"), 404
+    trash = d / ".panel-trash" / "jugadores" / f"{time.strftime('%Y%m%d-%H%M%S')}_{u}"
+    for src, rel in found:
+        dst = trash / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+    return jsonify(ok=True, deleted=[rel for _, rel in found], trash=str(trash.relative_to(d)))
+
+
 # ================================================================ iconos de items
 # Orden: caché -> jars de mods (assets/<ns>/textures) y jars extra de config ("assets_jars", p. ej. el jar
 # del cliente de Minecraft) -> descarga de las texturas de vanilla (se guarda en caché).

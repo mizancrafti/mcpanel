@@ -778,15 +778,25 @@ function grid(items, slots, cols) {
 }
 async function tabPlayers() {
   const l = await api(`/api/servers/${cur}/players`);
-  $('#tab').innerHTML = `<div class="split"><div class="l">${l.length ? l.map(p => `<div><a data-u="${esc(p.uuid)}" onclick="showPlayer(this.dataset.u)">${esc(p.name)}</a> <span class="mut">${new Date(p.mtime*1000).toLocaleDateString()}</span></div>`).join('') : '<p class="mut">No hay datos de jugadores.</p>'}</div><div class="rr" id="pl"></div></div>`;
+  $('#tab').innerHTML = `<div class="split"><div class="l">${l.length ? l.map(p => `<div><a data-u="${esc(p.uuid)}" onclick="showPlayer(this.dataset.u, this.textContent)">${esc(p.name)}</a> <span class="mut">${new Date(p.mtime*1000).toLocaleDateString()}</span></div>`).join('') : '<p class="mut">No hay datos de jugadores.</p>'}</div><div class="rr" id="pl"></div></div>`;
 }
-async function showPlayer(u) {
+async function delPlayer(u, nm) {
+  const st = $('#pd-stats').checked, ad = $('#pd-adv').checked;
+  if (!confirm(`¿Borrar los datos de ${nm || u}?\n\nPierde inventario, ender chest, posición, vida y nivel${st ? ', estadísticas' : ''}${ad ? ' y logros' : ''}.\nLos archivos se mueven a la papelera del servidor (.panel-trash/jugadores), no se eliminan del disco.`)) return;
+  try { const r = await api(`/api/servers/${cur}/players/${u}?stats=${st ? 1 : 0}&advancements=${ad ? 1 : 0}`, {method: 'DELETE'}); alert('Hecho. Papelera: ' + r.trash); tabPlayers(); }
+  catch (e) { alert('No se pudo borrar: ' + e.message); }
+}
+async function showPlayer(u, nm) {
   const p = await api(`/api/servers/${cur}/players/${u}`);
-  $('#pl').innerHTML = `<p class="mut">Datos guardados el ${new Date(p.mtime*1000).toLocaleString()} (si está conectado, puede estar desfasado hasta el siguiente autoguardado). Solo lectura.</p>
+  $('#pl').innerHTML = `<p class="mut">Datos guardados el ${new Date(p.mtime*1000).toLocaleString()} (si está conectado, puede estar desfasado hasta el siguiente autoguardado). Solo lectura (abajo puedes borrar sus datos).</p>
     <p>Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
     <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
     <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}
-    <b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}`;
+    <b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}
+    <details style="margin-top:14px"><summary class="mut" style="cursor:pointer">Borrar los datos de este jugador</summary>
+      <p class="mut" style="margin:8px 0">Se borra su inventario, ender chest, posición, vida y nivel: al entrar de nuevo empezará de cero. Solo se puede si no está conectado. Los archivos van a la papelera del servidor (<code>.panel-trash/jugadores/</code>); para recuperarlos, devuélvelos a su sitio con el servidor apagado.</p>
+      <div class="bar"><label class="mut"><input type="checkbox" id="pd-stats" checked> estadísticas</label><label class="mut"><input type="checkbox" id="pd-adv" checked> logros</label>
+      <button type="button" class="red" data-u="${esc(u)}" data-n="${esc(nm || '')}" onclick="delPlayer(this.dataset.u, this.dataset.n)">Borrar datos</button></div></details>`;
 }
 
 // ---------- servidor «cerrado»
