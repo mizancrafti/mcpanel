@@ -1430,7 +1430,7 @@ DISCORD_DEFAULT = {
     "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922",
     "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
     "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False, "playerlist_style": "columns", "playerlist_max": 40,
-    "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
+    "address_style": "block", "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
     "tps_command": "", "webhook_name": "", "webhook_avatar": "",
 }
 _dlock = threading.RLock()
@@ -1477,6 +1477,8 @@ def dsan(inp, base=None):
             out[k] = str(v)[:2000]
     if out["mode"] not in ("bot", "webhook"):
         out["mode"] = "bot"
+    if out["address_style"] not in ("block", "inline", "text"):
+        out["address_style"] = "block"
     if out["thumbnail_mode"] not in ("server", "url", "none"):
         out["thumbnail_mode"] = "server"
     if out["playerlist_style"] not in ("columns", "lines", "inline"):
@@ -1610,7 +1612,7 @@ def build_embed(name, cfg, st, icon=False, now=None):
         "ram": fmt_bytes(st["rss"]) if st["rss"] else off,
         "uptime": fmt_dur(st["uptime"]) if st["uptime"] is not None else off,
         "version": st["version"] or off,
-        "address": cfg["address"] or off,
+        "address": ({"block": "```\n" + cfg["address"] + "\n```", "inline": "`" + cfg["address"] + "`"}.get(cfg["address_style"], cfg["address"]) if cfg["address"] else off),
         "gamemode": p.get("gamemode", "survival"), "difficulty": p.get("difficulty", "easy"),
         "world": p.get("level-name", "world"),
         "motd": (clean_motd(st["motd"]) or clean_motd(p.get("motd", "")) or off)[:1000],
@@ -1619,7 +1621,7 @@ def build_embed(name, cfg, st, icon=False, now=None):
     plain = (", ".join(sorted(st["names"], key=str.lower))[:1000] or "Nadie conectado") if on and st["online"] is not None else off
     ctx = {"server": name, "status": v["status"], "players": st["online"] if st["online"] is not None else "0",
            "max": st["max"], "tps": v["tps"], "mspt": v["mspt"], "uptime": v["uptime"], "ram": v["ram"], "cpu": v["cpu"],
-           "version": v["version"], "address": v["address"], "motd": v["motd"], "playerlist": plain,
+           "version": v["version"], "address": cfg["address"] or off, "motd": v["motd"], "playerlist": plain,
            "gamemode": v["gamemode"], "difficulty": v["difficulty"], "world": v["world"], "interval": cfg["interval"],
            "updated": f"<t:{int(now)}:T>", "updated_rel": f"<t:{int(now)}:R>",
            "next_update": f"<t:{int(nxt)}:T>", "next_update_rel": f"<t:{int(nxt)}:R>",

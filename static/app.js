@@ -869,7 +869,7 @@ function dcCollect() {
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
     closed_text: v('closed_text'), closed_media: c('closed_media'), playerlist_style: v('playerlist_style'), playerlist_max: +v('playerlist_max') || 40,
     thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
-    offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar: v('webhook_avatar')};
+    address_style: v('address_style'), offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar: v('webhook_avatar')};
   cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, off: r.querySelector('.f-off').checked,
     label: r.querySelector('.f-label') ? r.querySelector('.f-label').value : '', inline: r.querySelector('.f-inline') ? r.querySelector('.f-inline').checked : false,
     ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {})}));
@@ -891,7 +891,7 @@ const DC_DEPS = [  // [id del campo, cuándo tiene sentido enseñarlo]: se escon
   ['webhook', f => f.mode === 'webhook'], ['webhook_name', f => f.mode === 'webhook'], ['webhook_avatar', f => f.mode === 'webhook'],
   ['thumbnail', f => f.thumbnail_mode === 'url'], ['closed_media', f => f.thumbnail_mode !== 'none' || !!f.image.trim()],
   ['playerlist_style', f => dcOn(f, 'playerlist')], ['tps_command', f => dcOn(f, 'tps') || dcOn(f, 'mspt') || dcUses(f, 'tps') || dcUses(f, 'mspt')],
-  ['address', f => dcOn(f, 'address') || dcUses(f, 'address')],
+  ['address', f => dcOn(f, 'address') || dcUses(f, 'address')], ['address_style', f => dcOn(f, 'address') && !!f.address.trim()],
 ];
 const dcOn = (f, id) => !!(f.fields.find(x => x.id === id) || {}).on;
 const dcUses = (f, name) => { const re = new RegExp('\\{' + name + '\\}'); return [f.title, f.description, f.footer, f.closed_text, ...f.fields.map(x => x.value || '')].some(t => re.test(t || '')); };
@@ -944,7 +944,8 @@ async function tabDiscord() {
     <div class="prow"><label>Miniatura<small>«Icono del servidor» sube el server-icon.png de la carpeta del servidor (64×64) y se actualiza solo si lo cambias.</small></label><div class="f"><select id="dc-thumbnail_mode"><option value="server" ${c.thumbnail_mode === 'server' ? 'selected' : ''}>Icono del servidor</option><option value="url" ${c.thumbnail_mode === 'url' ? 'selected' : ''}>URL de una imagen</option><option value="none" ${c.thumbnail_mode === 'none' ? 'selected' : ''}>Ninguna</option></select></div></div>
     ${t('thumbnail', 'URL de la miniatura<small>Solo si eliges «URL de una imagen»</small>', c.thumbnail, 'https://...')}${t('image', 'Imagen grande (URL)', c.image, 'https://...')}
     ${t('footer', 'Pie<small>Aquí no funcionan {updated} ni {next_update} (Discord no pinta ahí las horas dinámicas): usa {updated_text}</small>', c.footer, 'MC Panel')}${ck('timestamp', 'Mostrar hora de la actualización', c.timestamp)}
-    ${t('address', 'IP / dirección a mostrar', c.address, 'mc.midominio.com', 240)}${t('offline_text', 'Texto de los datos con el servidor apagado', c.offline_text, '—', 120)}
+    ${t('address', 'IP / dirección a mostrar', c.address, 'mc.midominio.com', 240)}
+    ${sel('address_style', 'La IP en el embed<small>Un bloque de código se copia fácil con un clic (Discord pone un botón de copiar al pasar el ratón en escritorio)</small>', c.address_style, [['block', 'Bloque de código'], ['inline', 'Código en línea'], ['text', 'Texto normal']])}${t('offline_text', 'Texto de los datos con el servidor apagado', c.offline_text, '—', 120)}
     ${t('tps_command', 'Comando de TPS<small>Vacío = automático (forge tps, neoforge tps, tps, tick query). Fabric solo tiene TPS con un mod como Carpet.</small>', c.tps_command, 'auto', 200)}
     <h4>Servidor cerrado</h4>
     <p class="mut" style="margin-top:0">Con el servidor apagado el embed se queda con el título, este texto y solo los campos marcados «visible cerrado» (abajo). Usa <code># texto</code> para que salga en grande.</p>
