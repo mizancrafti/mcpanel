@@ -464,17 +464,21 @@ function tomlForm(el, src) {
 }
 
 // ================================================================ pestañas
+// ruido que deja el propio panel cada vez que abre una conexión RCON (TPS, jugadores, comandos): se oculta con la casilla, sin perder las líneas
+const RCON_NOISE = /Thread RCON Client|Rcon connection from|RCON Client .*(started|shutting down)/i;
 function tabConsole() {
   $('#tab').innerHTML = `<pre id="log"></pre>
     <div class="bar" style="margin-top:8px"><div class="acw"><div id="ac" class="ac" hidden></div><input type="text" id="cmd" placeholder="comando (sin /), ej: say hola · Tab autocompleta" style="width:100%" autocomplete="off" spellcheck="false" onkeydown="cmdKey(event)" oninput="acUpdate()" onblur="setTimeout(acClose, 120)"></div>
-    <button onclick="sendCmd()">Enviar</button><label class="mut"><input type="checkbox" id="auto" checked> auto-scroll</label></div>`;
+    <button onclick="sendCmd()">Enviar</button><label class="mut"><input type="checkbox" id="auto" checked> auto-scroll</label>
+    <label class="mut" title="Oculta las líneas «Thread RCON Client ... started / shutting down» que deja cada conexión RCON del panel"><input type="checkbox" id="rcon" ${localStorage.getItem('mcp-show-rcon') === '1' ? '' : 'checked'} onchange="localStorage.setItem('mcp-show-rcon', this.checked ? '0' : '1'); $('#log').classList.toggle('hide-rc', this.checked)"> ocultar RCON</label></div>`;
   acItems = []; acSel = -1; acPlayersAt = 0; acPlayers = [];
   $('#log').addEventListener('mouseup', () => { if (!String(getSelection()).length) focusCmd(); });
   setTimeout(focusCmd, 0);
   histLoad();
   const log = $('#log');
+  log.classList.toggle('hide-rc', localStorage.getItem('mcp-show-rcon') !== '1');
   const show = e => {
-    JSON.parse(e.data).forEach(l => log.insertAdjacentHTML('beforeend', esc(l) + '\n'));
+    JSON.parse(e.data).forEach(l => log.insertAdjacentHTML('beforeend', RCON_NOISE.test(l) ? `<span class="rc">${esc(l)}\n</span>` : esc(l) + '\n'));
     while (log.childNodes.length > 2000) log.removeChild(log.firstChild);
     if ($('#auto').checked) log.scrollTop = log.scrollHeight;
   };
