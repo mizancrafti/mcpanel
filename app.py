@@ -1586,6 +1586,13 @@ def fmt_players(names, style, mx):
     return txt[:1024]
 
 
+def clean_motd(t):
+    """MOTD legible: server.properties guarda los § como \\u00A7 y los saltos de línea como \\n literales."""
+    t = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), t or "")
+    t = re.sub("§.", "", t.replace("\\n", "\n").replace("\\r", ""))
+    return "\n".join(x.strip() for x in t.split("\n")).strip()
+
+
 def build_embed(name, cfg, st, icon=False, now=None):
     now = now or time.time()
     nxt = now + cfg["interval"]
@@ -1606,7 +1613,7 @@ def build_embed(name, cfg, st, icon=False, now=None):
         "address": cfg["address"] or off,
         "gamemode": p.get("gamemode", "survival"), "difficulty": p.get("difficulty", "easy"),
         "world": p.get("level-name", "world"),
-        "motd": (st["motd"] or p.get("motd", "") or off)[:1000],
+        "motd": (clean_motd(st["motd"]) or clean_motd(p.get("motd", "")) or off)[:1000],
     }
     hms = lambda t: time.strftime("%H:%M:%S", time.localtime(t))
     plain = (", ".join(sorted(st["names"], key=str.lower))[:1000] or "Nadie conectado") if on and st["online"] is not None else off
