@@ -886,6 +886,19 @@ async function dcPreview() {
       (r.view === 'off' ? 'Así se ve con el servidor cerrado (solo salen los campos marcados «visible cerrado»).' : '');
   } catch (e) { if ($('#dc-pv')) $('#dc-pv').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
+const DC_DEPS = [  // [id del campo, cuándo tiene sentido enseñarlo]: se esconde lo que no aplica con la configuración actual
+  ['token', f => f.mode === 'bot'], ['channel_id', f => f.mode === 'bot'],
+  ['webhook', f => f.mode === 'webhook'], ['webhook_name', f => f.mode === 'webhook'], ['webhook_avatar', f => f.mode === 'webhook'],
+  ['thumbnail', f => f.thumbnail_mode === 'url'], ['closed_media', f => f.thumbnail_mode !== 'none' || !!f.image.trim()],
+  ['playerlist_style', f => dcOn(f, 'playerlist')], ['tps_command', f => dcOn(f, 'tps') || dcOn(f, 'mspt') || dcUses(f, 'tps') || dcUses(f, 'mspt')],
+  ['address', f => dcOn(f, 'address') || dcUses(f, 'address')],
+];
+const dcOn = (f, id) => !!(f.fields.find(x => x.id === id) || {}).on;
+const dcUses = (f, name) => { const re = new RegExp('\\{' + name + '\\}'); return [f.title, f.description, f.footer, f.closed_text, ...f.fields.map(x => x.value || '')].some(t => re.test(t || '')); };
+function dcDeps() {
+  const f = dcCollect();
+  DC_DEPS.forEach(([id, ok]) => { const el = $('#dc-' + id), row = el && el.closest('.prow'); if (row) row.style.display = ok(f) ? '' : 'none'; });
+}
 function dcPreviewSoon() { clearTimeout(dcT); dcT = setTimeout(dcPreview, 500); }
 function dcSetView(v) { dcView = v; document.querySelectorAll('.dcview a').forEach(a => a.classList.toggle('on', a.dataset.v === v)); dcPreview(); }
 function dcInsertVar(name) {
@@ -951,6 +964,7 @@ async function tabDiscord() {
     <div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div></div>`;
   const form = document.querySelector('.dcs > .rr');
   form.addEventListener('input', dcPreviewSoon); form.addEventListener('change', dcPreviewSoon);
+  form.addEventListener('input', dcDeps); form.addEventListener('change', dcDeps); dcDeps();
   form.addEventListener('focusin', e => { if (e.target.matches('input[type=text], textarea')) dcLast = e.target; });
   dcPreview();
 }
