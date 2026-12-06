@@ -771,7 +771,7 @@ function grid(items, slots, cols) {
   return `<div class="grid" style="grid-template-columns:repeat(${cols},1fr)">${slots.map(s => {
     const it = by[s]; if (!it) return '<div class="cell"></div>';
     const [ns, nm] = it.id.includes(':') ? it.id.split(':') : ['minecraft', it.id];
-    return `<div class="cell" title="${esc(it.id + (it.count > 1 ? ' x' + it.count : '') + (it.extra ? '\n' + it.extra : ''))}">`
+    return `<div class="cell${it.bp ? ' bp' : ''}"${it.bp ? ` data-bp="${esc(it.bp)}" onclick="showBackpack(this.dataset.bp)"` : ''} title="${esc(it.id + (it.count > 1 ? ' x' + it.count : '') + (it.extra ? '\n' + it.extra : ''))}">`
       + `<img src="/api/icon/${encodeURIComponent(cur)}/${encodeURIComponent(ns)}/${encodeURIComponent(nm)}.png" loading="lazy" onerror="this.remove();this.nextElementSibling.style.display=''">`
       + `<span class="t" style="display:none">${esc(nm.replace(/_/g, ' '))}</span>${it.count > 1 ? `<b>${it.count}</b>` : ''}</div>`;
   }).join('')}</div>`;
@@ -779,6 +779,25 @@ function grid(items, slots, cols) {
 async function tabPlayers() {
   const l = await api(`/api/servers/${cur}/players`);
   $('#tab').innerHTML = `<div class="split"><div class="l">${l.length ? l.map(p => `<div><a data-u="${esc(p.uuid)}" onclick="showPlayer(this.dataset.u, this.textContent)">${esc(p.name)}</a> <span class="mut">${new Date(p.mtime*1000).toLocaleDateString()}</span></div>`).join('') : '<p class="mut">No hay datos de jugadores.</p>'}</div><div class="rr" id="pl"></div></div>`;
+}
+const bpCols = n => n > 54 && n % 12 === 0 ? 12 : 9;
+async function showBackpack(u) {
+  let box = $('#bp'); if (!box) { $('#pl').insertAdjacentHTML('beforeend', '<div id="bp"></div>'); box = $('#bp'); }
+  box.innerHTML = '<p class="mut">Cargando mochila...</p>';
+  try {
+    const b = await api(`/api/servers/${cur}/backpack/${u}`);
+    if (!b.found) { box.innerHTML = `<p class="mut">${esc(b.reason)}</p>`; return; }
+    const upn = Math.max(b.upgrade_size, ...b.upgrades.map(i => (i.slot ?? 0) + 1), 0);
+    box.innerHTML = `<div class="bpbox"><b>Contenido de la mochila</b> <span class="mut">${esc(u.slice(0, 8))} · ${b.items.length} de ${b.size} huecos usados · datos del último guardado del mundo · pulsa una mochila para abrirla</span>
+      ${grid(b.items, rng(0, b.size), bpCols(b.size))}${b.upgrades.length ? `<b>Mejoras</b>${grid(b.upgrades, rng(0, upn), 9)}` : ''}
+      <a onclick="$('#bp').innerHTML=''">cerrar</a></div>`;
+    box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+function bpLink(b) {
+  const [ns, nm] = b.id.includes(':') ? b.id.split(':') : ['minecraft', b.id];
+  return `<div style="margin:3px 0"><a data-bp="${esc(b.uuid)}" onclick="showBackpack(this.dataset.bp)"><img src="/api/icon/${encodeURIComponent(cur)}/${encodeURIComponent(ns)}/${encodeURIComponent(nm)}.png" style="width:22px;height:22px;vertical-align:middle;image-rendering:pixelated" onerror="this.remove()"> ${esc(nm.replace(/_/g, ' '))}</a>
+    <span class="mut">${esc(b.where)} · ${b.found ? b.items + ' objeto' + (b.items === 1 ? '' : 's') : 'sin datos guardados'}</span></div>`;
 }
 async function delPlayer(u, nm) {
   const st = $('#pd-stats').checked, ad = $('#pd-adv').checked;
@@ -793,6 +812,7 @@ async function showPlayer(u, nm) {
     <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
     <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}
     <b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}
+    ${(p.backpacks || []).length ? `<b>Mochilas (Sophisticated Backpacks)</b><div style="margin:6px 0 12px">${p.backpacks.map(bpLink).join('')}</div><div id="bp"></div>` : ''}
     <details style="margin-top:14px"><summary class="mut" style="cursor:pointer">Borrar los datos de este jugador</summary>
       <p class="mut" style="margin:8px 0">Se borra su inventario, ender chest, posición, vida y nivel: al entrar de nuevo empezará de cero. Solo se puede si no está conectado. Los archivos van a la papelera del servidor (<code>.panel-trash/jugadores/</code>); para recuperarlos, devuélvelos a su sitio con el servidor apagado.</p>
       <div class="bar"><label class="mut"><input type="checkbox" id="pd-stats" checked> estadísticas</label><label class="mut"><input type="checkbox" id="pd-adv" checked> logros</label>

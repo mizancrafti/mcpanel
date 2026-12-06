@@ -20,6 +20,7 @@ from collections import defaultdict
 import time
 import zipfile
 from pathlib import Path
+from uuid import UUID as _UUID
 
 import psutil
 try:
@@ -594,17 +595,101 @@ def nbt_parse(raw: bytes):
     return payload(t)
 
 
+def uuid_from_ints(v):
+    n = 0
+    for x in v:
+        n = (n << 32) | (x & 0xFFFFFFFF)
+    return str(_UUID(int=n))
+
+
+BP_KEY = re.compile(r"(storage|contents)_?uuid", re.I)
+
+
+def item_bp_uuid(it):
+    """UUID del contenido de una mochila de Sophisticated Backpacks: componente storage_uuid (1.21) o etiqueta contentsUuid (1.20)."""
+    def find(d, depth=0):
+        if depth > 4 or not isinstance(d, dict):
+            return None
+        for k, v in d.items():
+            if BP_KEY.search(k) and isinstance(v, list) and len(v) == 4 and all(isinstance(x, int) for x in v):
+                return uuid_from_ints(v)
+        for v in d.values():
+            r = find(v, depth + 1) if isinstance(v, dict) else None
+            if r:
+                return r
+        return None
+    return find(it.get("components") or it.get("tag") or {})
+
+
 def norm_items(lst):
     out = []
     for it in lst or []:
         extra = it.get("components") or it.get("tag") or {}
-        out.append({
+        e = {
             "slot": it.get("Slot", it.get("slot")),
             "id": it.get("id", "?"),
             "count": it.get("count", it.get("Count", 1)),
             "extra": json.dumps(extra, ensure_ascii=False, default=str)[:500] if extra else "",
-        })
+        }
+        bp = item_bp_uuid(it)
+        if bp:
+            e["bp"] = bp  # es una mochila: su contenido está en /backpack/<uuid>
+        out.append(e)
     return out
+
+
+def find_backpacks(root):
+    """Todas las mochilas que lleva el jugador, estén donde estén (inventario, ender chest, Curios, dentro de otros contenedores...)."""
+    out, seen = [], set()
+
+    def walk(o, top, depth):
+        if len(out) >= 100 or depth > 40:
+            return
+        if isinstance(o, dict):
+            if isinstance(o.get("id"), str):
+                u = item_bp_uuid(o)
+                if u and u not in seen:
+                    seen.add(u)
+                    slot = o.get("Slot", o.get("slot"))
+                    out.append({"uuid": u, "id": o["id"], "where": top + (f" (hueco {slot})" if isinstance(slot, int) and depth <= 2 else "")})
+            for k, v in o.items():
+                if isinstance(v, (dict, list)):
+                    walk(v, top or k, depth + 1)
+        elif isinstance(o, list):
+            for v in o:
+                if isinstance(v, (dict, list)):
+                    walk(v, top, depth + 1)
+    walk(root, "", 0)
+    return out
+
+
+_bp_cache = {}
+
+
+def bp_storage(name):
+    """Contenido de todas las mochilas del mundo: <mundo>/data/sophisticatedbackpacks.dat -> {uuid: contenido}."""
+    d = server_dir(name)
+    data = d / read_props(d).get("level-name", "world") / "data"
+    f = data / "sophisticatedbackpacks.dat"
+    if not f.is_file():
+        c = list(data.glob("**/sophisticatedbackpacks*.dat")) if data.is_dir() else []
+        f = c[0] if c else None
+    if not f:
+        return None
+    stt = f.stat()
+    key = (str(f), stt.st_mtime_ns, stt.st_size)
+    c = _bp_cache.get(name)
+    if c and c[0] == key:
+        return c[1]
+    n = nbt_parse(f.read_bytes())
+    idx = {}
+    for e in (n.get("data", n).get("backpackContents") or []):
+        try:
+            idx[uuid_from_ints(e["uuid"])] = e.get("contents") or {}
+        except Exception:
+            continue
+    _bp_cache[name] = (key, idx)
+    return idx
 
 
 def player_dirs(name):
@@ -638,7 +723,18 @@ def player(name, uuid):
         f = pd / f"{uuid}.dat"
         if f.is_file():
             n = nbt_parse(f.read_bytes())
+            bps = find_backpacks(n)
+            try:
+                idx = bp_storage(name)
+            except Exception:
+                idx = None
+            for b in bps:
+                c = idx.get(b["uuid"]) if idx else None
+                b["found"] = c is not None
+                if c is not None:
+                    b["items"] = len((c.get("inventory") or {}).get("Items") or [])
             return jsonify(
+                backpacks=bps,
                 mtime=int(f.stat().st_mtime),
                 inventory=norm_items(n.get("Inventory")),
                 ender=norm_items(n.get("EnderItems")),
@@ -646,6 +742,27 @@ def player(name, uuid):
                 pos=[round(x, 1) for x in n.get("Pos", [])], dimension=n.get("Dimension"),
             )
     abort(404, "sin datos de jugador")
+
+
+@app.get("/api/servers/<name>/backpack/<uuid>")
+def backpack(name, uuid):
+    """Contenido de una mochila de Sophisticated Backpacks (la guarda el mundo, no el jugador)."""
+    if not UUID_RE.match(uuid):
+        abort(400)
+    try:
+        idx = bp_storage(name)
+    except Exception as e:
+        return jsonify(found=False, reason=f"no he podido leer sophisticatedbackpacks.dat: {e}")
+    if idx is None:
+        return jsonify(found=False, reason="No hay sophisticatedbackpacks.dat en el mundo (¿el servidor no tiene Sophisticated Backpacks o no se ha guardado todavía?).")
+    c = idx.get(uuid.lower())
+    if c is None:
+        return jsonify(found=False, reason="Esta mochila no tiene datos en el mundo: nunca se ha abierto, el servidor aún no ha guardado, o es una mochila antigua ya limpiada por el mod.")
+    inv, up = c.get("inventory") or {}, c.get("upgradeInventory") or {}
+    items, ups = norm_items(inv.get("Items")), norm_items(up.get("Items"))
+    top = lambda L: max([i["slot"] for i in L if isinstance(i["slot"], int)] + [-1]) + 1
+    return jsonify(found=True, size=max(inv.get("Size") or 0, top(items)) or 27, items=items,
+                   upgrade_size=max(up.get("Size") or 0, top(ups)), upgrades=ups)
 
 
 PLAYER_FILES = [("playerdata", ".dat"), ("playerdata", ".dat_old"), ("players/data", ".dat"), ("players/data", ".dat_old")]
