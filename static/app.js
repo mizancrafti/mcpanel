@@ -873,7 +873,7 @@ function dcCollect() {
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
     closed_text: v('closed_text'), closed_media: c('closed_media'), playerlist_style: v('playerlist_style'), playerlist_max: +v('playerlist_max') || 40,
     thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
-    address_style: v('address_style'), offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar: v('webhook_avatar')};
+    address_style: v('address_style'), offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar_mode: v('webhook_avatar_mode'), webhook_avatar: v('webhook_avatar')};
   cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, off: r.querySelector('.f-off').checked,
     label: r.querySelector('.f-label') ? r.querySelector('.f-label').value : '', inline: r.querySelector('.f-inline') ? r.querySelector('.f-inline').checked : false,
     ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {})}));
@@ -892,7 +892,7 @@ async function dcPreview() {
 }
 const DC_DEPS = [  // [id del campo, cuándo tiene sentido enseñarlo]: se esconde lo que no aplica con la configuración actual
   ['token', f => f.mode === 'bot'], ['channel_id', f => f.mode === 'bot'],
-  ['webhook', f => f.mode === 'webhook'], ['webhook_name', f => f.mode === 'webhook'], ['webhook_avatar', f => f.mode === 'webhook'],
+  ['webhook', f => f.mode === 'webhook'], ['webhook_name', f => f.mode === 'webhook'], ['webhook_avatar_mode', f => f.mode === 'webhook'], ['webhook_avatar', f => f.mode === 'webhook' && f.webhook_avatar_mode === 'url'],
   ['thumbnail', f => f.thumbnail_mode === 'url'], ['closed_media', f => f.thumbnail_mode !== 'none' || !!f.image.trim()],
   ['playerlist_style', f => dcOn(f, 'playerlist')], ['tps_command', f => dcOn(f, 'tps') || dcOn(f, 'mspt') || dcUses(f, 'tps') || dcUses(f, 'mspt')],
   ['address', f => dcOn(f, 'address') || dcUses(f, 'address')], ['address_style', f => dcOn(f, 'address') && !!f.address.trim()],
@@ -938,7 +938,9 @@ async function tabDiscord() {
     <div class="prow"><label>Token del bot<small>Discord Developer Portal → tu aplicación → Bot. No se muestra una vez guardado. Invita al bot con permisos de ver canal, enviar mensajes e insertar enlaces.</small></label><div class="f"><input type="text" id="dc-token" autocomplete="off" placeholder="${d.token_set ? '•••••• guardado (déjalo vacío para conservarlo)' : 'pega aquí el token'}" style="width:360px;max-width:100%">${d.token_set ? ' <label class="mut"><input type="checkbox" id="dc-clrtok"> borrar</label>' : ''}</div></div>
     ${t('channel_id', 'ID del canal<small>Activa el modo desarrollador en Discord → clic derecho en el canal → Copiar ID</small>', c.channel_id, '123456789012345678', 240)}
     <div class="prow"><label>URL del webhook<small>Solo en modo webhook (Ajustes del canal → Integraciones). No se muestra una vez guardada.</small></label><div class="f"><input type="text" id="dc-webhook" autocomplete="off" placeholder="${d.webhook_set ? '•••••• guardada (déjalo vacío para conservarla)' : 'https://discord.com/api/webhooks/...'}" style="width:360px;max-width:100%"></div></div>
-    ${t('webhook_name', 'Nombre del webhook', c.webhook_name, 'solo modo webhook', 240)}${t('webhook_avatar', 'Avatar del webhook (URL)', c.webhook_avatar, 'https://...')}
+    ${t('webhook_name', 'Nombre del webhook', c.webhook_name, 'solo modo webhook', 240)}
+    ${sel('webhook_avatar_mode', 'Avatar del webhook<small>«Icono del servidor» lo pone como avatar del webhook (server-icon.png) y se actualiza solo si lo cambias; el mensaje se recrea una vez para que lo use.</small>', c.webhook_avatar_mode, [['server', 'Icono del servidor (automático)'], ['url', 'URL de una imagen'], ['none', 'El del webhook tal cual']])}
+    ${t('webhook_avatar', 'URL del avatar', c.webhook_avatar, 'https://...')}
     <div class="prow"><label>Actualizar cada (segundos)<small>Mínimo 15. Cada actualización con TPS o lista de jugadores abre una conexión RCON.</small></label><div class="f"><input type="number" id="dc-interval" min="15" max="3600" value="${c.interval}" style="width:100px"></div></div>
     <h4>Aspecto (servidor encendido)</h4>
     ${t('title', 'Título', c.title, '{server}')}

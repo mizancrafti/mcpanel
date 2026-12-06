@@ -1431,7 +1431,7 @@ DISCORD_DEFAULT = {
     "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
     "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False, "playerlist_style": "columns", "playerlist_max": 40,
     "address_style": "block", "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
-    "tps_command": "", "webhook_name": "", "webhook_avatar": "",
+    "tps_command": "", "webhook_name": "", "webhook_avatar_mode": "server", "webhook_avatar": "",
 }
 _dlock = threading.RLock()
 _dfile = lambda: DATA / "discord.json"
@@ -1477,6 +1477,8 @@ def dsan(inp, base=None):
             out[k] = str(v)[:2000]
     if out["mode"] not in ("bot", "webhook"):
         out["mode"] = "bot"
+    if out["webhook_avatar_mode"] not in ("server", "url", "none"):
+        out["webhook_avatar_mode"] = "server"
     if out["address_style"] not in ("block", "inline", "text"):
         out["address_style"] = "block"
     if out["thumbnail_mode"] not in ("server", "url", "none"):
@@ -1698,6 +1700,18 @@ def discord_push(name, force_new=False, cfg=None):
                 raise RuntimeError("falta el token del bot o el ID del canal")
             base, tok = f"https://discord.com/api/v10/channels/{cfg['channel_id']}/messages", None
             tok = token
+        warn = ""
+        if cfg["mode"] == "webhook" and cfg["webhook_avatar_mode"] == "server" and server_icon(name):
+            # el avatar de un mensaje de webhook solo puede ser una URL: se pone el icono como avatar del propio webhook
+            raw = server_icon(name)
+            wh = hashlib.md5(raw).hexdigest()
+            if rec.get("webhook_icon_hash") != wh:
+                code, j = discord_req("PATCH", hook, None, {"avatar": "data:image/png;base64," + base64.b64encode(raw).decode()})
+                if code == 200:
+                    dmutate(name, webhook_icon_hash=wh)
+                    force_new = force_new or bool(mid)  # el autor de un mensaje no cambia al editarlo: se recrea para que use el avatar nuevo
+                else:
+                    warn = f" (aviso: no se pudo poner el icono como avatar del webhook: {j.get('message') or 'HTTP ' + str(code)})"
         wanted = {f["id"] for f in cfg["fields"] if f["on"]}
         st = collect_stats(name, wanted, cfg["tps_command"])
         icon = server_icon(name) if cfg["thumbnail_mode"] == "server" and (st["key"] != "off" or cfg["closed_media"]) else None
@@ -1723,7 +1737,7 @@ def discord_push(name, force_new=False, cfg=None):
                 mid = None
         if not mid:
             if cfg["mode"] == "webhook":
-                payload.update({k: v for k, v in (("username", cfg["webhook_name"]), ("avatar_url", cfg["webhook_avatar"])) if v})
+                payload.update({k: v for k, v in (("username", cfg["webhook_name"]), ("avatar_url", cfg["webhook_avatar"] if cfg["webhook_avatar_mode"] == "url" else "")) if v})
             code, j = discord_req("POST", base + ("?wait=true" if cfg["mode"] == "webhook" else ""), tok, payload, files)
             if code in (200, 201) and j.get("id"):
                 mid = j["id"]
@@ -1733,7 +1747,7 @@ def discord_push(name, force_new=False, cfg=None):
                 msg += " (revisa el token y que el bot esté en el servidor con permiso de ver el canal, enviar mensajes e insertar enlaces)"
             raise RuntimeError(msg)
         dmutate(name, message_id=mid, icon_hash=ihash, last_error=None, last_ok=int(time.time()))
-        return True, "Mensaje actualizado"
+        return True, "Mensaje actualizado" + warn
     except Exception as e:
         dmutate(name, last_error=str(e), last_try=int(time.time()))
         return False, str(e)
