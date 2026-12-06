@@ -827,7 +827,16 @@ async function showPlayer(u, nm) {
 // ---------- Discord: un embed con el estado del servidor que el bot EDITA (no manda uno nuevo cada vez)
 const DC_NAMES = {status:'Estado', players:'Jugadores', playerlist:'Lista de jugadores', tps:'TPS', mspt:'MSPT', cpu:'CPU', ram:'RAM', uptime:'Tiempo activo', version:'Versión', address:'IP / dirección', gamemode:'Modo de juego', difficulty:'Dificultad', world:'Mundo', motd:'MOTD'};
 let dcT = null, dcView = '', dcLast = null;
-function dcInline(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`(.+?)`/g, '<code>$1</code>'); }
+function dcTs(s, f) {  // marcas <t:UNIX:formato> de Discord
+  const d = new Date(s * 1000), L = (o) => d.toLocaleString(undefined, o);
+  let r;
+  if (f === 'R') {
+    const diff = Math.round((d - Date.now()) / 1000), a = Math.abs(diff), rtf = new Intl.RelativeTimeFormat('es', {numeric: 'auto'});
+    r = a < 60 ? rtf.format(diff, 'second') : a < 3600 ? rtf.format(Math.round(diff / 60), 'minute') : a < 86400 ? rtf.format(Math.round(diff / 3600), 'hour') : rtf.format(Math.round(diff / 86400), 'day');
+  } else r = {t: L({timeStyle: 'short'}), T: L({timeStyle: 'medium'}), d: L({dateStyle: 'short'}), D: L({dateStyle: 'long'}), f: L({dateStyle: 'long', timeStyle: 'short'}), F: L({dateStyle: 'full', timeStyle: 'short'})}[f] || L({dateStyle: 'long', timeStyle: 'short'});
+  return `<span class="dce-ts">${esc(r)}</span>`;
+}
+function dcInline(t) { return esc(t).replace(/&lt;t:(\d+)(?::([tTdDfFR]))?&gt;/g, (m, s, f) => dcTs(+s, f || 'f')).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`(.+?)`/g, '<code>$1</code>'); }
 function dcMd(t) {  // markdown mínimo de Discord: bloques ```, títulos #, negrita, cursiva, código
   return String(t).split(/(```[\s\S]*?```)/g).map(part => {
     const m = /^```\n?([\s\S]*?)\n?```$/.exec(part);
@@ -874,7 +883,7 @@ function dcCollect() {
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
     closed_text: v('closed_text'), closed_media: c('closed_media'), playerlist_style: v('playerlist_style'), playerlist_max: +v('playerlist_max') || 40,
     thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
-    address_style: v('address_style'), divider_scale: +v('divider_scale') || 100, offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar_mode: v('webhook_avatar_mode'), webhook_avatar: v('webhook_avatar')};
+    address_style: v('address_style'), uptime_style: v('uptime_style'), divider_scale: +v('divider_scale') || 100, offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar_mode: v('webhook_avatar_mode'), webhook_avatar: v('webhook_avatar')};
   cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, off: r.querySelector('.f-off').checked,
     label: r.querySelector('.f-label') ? r.querySelector('.f-label').value : '', inline: r.querySelector('.f-inline') ? r.querySelector('.f-inline').checked : false,
     ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {}), ...(r.querySelector('.f-auto') ? {auto: r.querySelector('.f-auto').checked} : {})}));
@@ -897,6 +906,7 @@ const DC_DEPS = [  // [id del campo, cuándo tiene sentido enseñarlo]: se escon
   ['thumbnail', f => f.thumbnail_mode === 'url'], ['closed_media', f => f.thumbnail_mode !== 'none' || !!f.image.trim()],
   ['playerlist_style', f => dcOn(f, 'playerlist')], ['tps_command', f => dcOn(f, 'tps') || dcOn(f, 'mspt') || dcUses(f, 'tps') || dcUses(f, 'mspt')],
   ['divider_scale', f => f.fields.some(x => x.id.startsWith('divider') && x.on && x.auto)],
+  ['uptime_style', f => dcOn(f, 'uptime')],
   ['address', f => dcOn(f, 'address') || dcUses(f, 'address')], ['address_style', f => dcOn(f, 'address') && !!f.address.trim()],
 ];
 const dcOn = (f, id) => !!(f.fields.find(x => x.id === id) || {}).on;
@@ -953,6 +963,7 @@ async function tabDiscord() {
     ${t('thumbnail', 'URL de la miniatura<small>Solo si eliges «URL de una imagen»</small>', c.thumbnail, 'https://...')}${t('image', 'Imagen grande (URL)', c.image, 'https://...')}
     ${t('footer', 'Pie<small>Aquí no funcionan {updated} ni {next_update} (Discord no pinta ahí las horas dinámicas): usa {updated_text}</small>', c.footer, 'MC Panel')}${ck('timestamp', 'Mostrar hora de la actualización', c.timestamp)}
     ${t('address', 'IP / dirección a mostrar', c.address, 'mc.midominio.com', 240)}
+    ${sel('uptime_style', 'Tiempo activo<small>«Relativo» y «fecha» son marcas de tiempo de Discord: salen en la hora de quien mira y el «hace X horas» se refresca solo sin que el bot edite el mensaje.</small>', c.uptime_style, [['relative', 'Relativo: «hace 3 horas»'], ['date', 'Fecha y hora de encendido'], ['text', 'Duración en texto: 3h 20m']])}
     ${sel('address_style', 'La IP en el embed<small>Un bloque de código se copia fácil con un clic (Discord pone un botón de copiar al pasar el ratón en escritorio)</small>', c.address_style, [['block', 'Bloque de código'], ['inline', 'Código en línea'], ['text', 'Texto normal']])}${t('offline_text', 'Texto de los datos con el servidor apagado', c.offline_text, '—', 120)}
     ${t('tps_command', 'Comando de TPS<small>Vacío = automático (forge tps, neoforge tps, tps, tick query). Fabric solo tiene TPS con un mod como Carpet.</small>', c.tps_command, 'auto', 200)}
     <h4>Servidor cerrado</h4>

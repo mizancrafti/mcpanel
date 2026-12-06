@@ -1430,7 +1430,7 @@ DISCORD_DEFAULT = {
     "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922",
     "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
     "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False, "playerlist_style": "columns", "playerlist_max": 40,
-    "address_style": "block", "divider_scale": 100, "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
+    "address_style": "block", "divider_scale": 100, "uptime_style": "relative", "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
     "tps_command": "", "webhook_name": "", "webhook_avatar_mode": "server", "webhook_avatar": "",
 }
 _dlock = threading.RLock()
@@ -1479,6 +1479,8 @@ def dsan(inp, base=None):
         out["mode"] = "bot"
     if out["webhook_avatar_mode"] not in ("server", "url", "none"):
         out["webhook_avatar_mode"] = "server"
+    if out["uptime_style"] not in ("relative", "date", "text"):
+        out["uptime_style"] = "relative"
     if out["address_style"] not in ("block", "inline", "text"):
         out["address_style"] = "block"
     if out["thumbnail_mode"] not in ("server", "url", "none"):
@@ -1544,7 +1546,7 @@ DC_VARS = [  # (nombre, descripción) de los marcadores {x} que se pueden usar e
     ("players", "Jugadores conectados ahora"), ("max", "Máximo de jugadores"),
     ("playerlist", "Nombres de los conectados separados por comas (en texto plano)"),
     ("tps", "TPS (N/D si el servidor no tiene comando de TPS)"), ("mspt", "Milisegundos por tick"),
-    ("cpu", "Uso de CPU del servidor"), ("ram", "RAM que usa el servidor"), ("uptime", "Tiempo encendido (p. ej. 3h 20m)"),
+    ("cpu", "Uso de CPU del servidor"), ("ram", "RAM que usa el servidor"), ("uptime", "Tiempo encendido en texto (p. ej. 3h 20m); el campo «Tiempo activo» usa el estilo que elijas"),
     ("version", "Versión de Minecraft"), ("address", "IP / dirección configurada en «IP a mostrar»"),
     ("motd", "MOTD del servidor"), ("gamemode", "Modo de juego (server.properties)"),
     ("difficulty", "Dificultad (server.properties)"), ("world", "Nombre del mundo (level-name)"),
@@ -1553,6 +1555,8 @@ DC_VARS = [  # (nombre, descripción) de los marcadores {x} que se pueden usar e
     ("updated_rel", "Última actualización en relativo: «hace 2 minutos», se va refrescando solo (no sale en título ni pie)"),
     ("next_update", "Hora de la próxima actualización, en la hora de quien lo mira (no sale en título ni pie)"),
     ("next_update_rel", "Próxima actualización en relativo: «dentro de 40 segundos» (no sale en título ni pie)"),
+    ("started", "Cuándo se encendió el servidor: fecha y hora, en la zona de quien lo mira (no sale en título ni pie)"),
+    ("started_rel", "Cuándo se encendió en relativo: «hace 3 horas», se va refrescando solo (no sale en título ni pie)"),
     ("updated_text", "Hora de la última actualización en texto normal, hora del servidor (vale para título y pie)"),
     ("next_update_text", "Hora de la próxima actualización en texto normal, hora del servidor (vale para título y pie)"),
 ]
@@ -1652,6 +1656,7 @@ def build_embed(name, cfg, st, icon=False, now=None):
     on = st["key"] == "on"
     closed = st["key"] == "off"
     p = st["props"]
+    started = int(now - st["uptime"]) if st["uptime"] is not None else 0  # cuándo arrancó el proceso: Discord pinta la hora y el «hace X» solo
     v = {
         "status": cfg["status_" + st["key"]],
         "players": f"{st['online']} / {st['max']}" if st["online"] is not None else off,
@@ -1660,7 +1665,7 @@ def build_embed(name, cfg, st, icon=False, now=None):
         "mspt": f"{st['mspt']:.1f} ms" if st["mspt"] is not None else ("N/D" if on else off),
         "cpu": f"{st['cpu']}%" if st["cpu"] is not None else off,
         "ram": fmt_bytes(st["rss"]) if st["rss"] else off,
-        "uptime": fmt_dur(st["uptime"]) if st["uptime"] is not None else off,
+        "uptime": ({"relative": f"<t:{started}:R>", "date": f"<t:{started}:f>"}.get(cfg["uptime_style"]) or fmt_dur(st["uptime"])) if st["uptime"] is not None else off,
         "version": st["version"] or off,
         "address": ({"block": "```\n" + cfg["address"] + "\n```", "inline": "`" + cfg["address"] + "`"}.get(cfg["address_style"], cfg["address"]) if cfg["address"] else off),
         "gamemode": p.get("gamemode", "survival"), "difficulty": p.get("difficulty", "easy"),
@@ -1670,12 +1675,13 @@ def build_embed(name, cfg, st, icon=False, now=None):
     hms = lambda t: time.strftime("%H:%M:%S", time.localtime(t))
     plain = (", ".join(sorted(st["names"], key=str.lower))[:1000] or "Nadie conectado") if on and st["online"] is not None else off
     ctx = {"server": name, "status": v["status"], "players": st["online"] if st["online"] is not None else "0",
-           "max": st["max"], "tps": v["tps"], "mspt": v["mspt"], "uptime": v["uptime"], "ram": v["ram"], "cpu": v["cpu"],
+           "max": st["max"], "tps": v["tps"], "mspt": v["mspt"], "uptime": fmt_dur(st["uptime"]) if st["uptime"] is not None else off, "ram": v["ram"], "cpu": v["cpu"],
            "version": v["version"], "address": cfg["address"] or off, "motd": v["motd"], "playerlist": plain,
            "gamemode": v["gamemode"], "difficulty": v["difficulty"], "world": v["world"], "interval": cfg["interval"],
            "updated": f"<t:{int(now)}:T>", "updated_rel": f"<t:{int(now)}:R>",
            "next_update": f"<t:{int(nxt)}:T>", "next_update_rel": f"<t:{int(nxt)}:R>",
-           "updated_text": hms(now), "next_update_text": hms(nxt)}
+           "updated_text": hms(now), "next_update_text": hms(nxt),
+           "started": f"<t:{started}:f>" if started else off, "started_rel": f"<t:{started}:R>" if started else off}
     fill = lambda t: re.sub(r"\{(\w+)\}", lambda m: str(ctx.get(m.group(1), m.group(0))), t or "")
     fields = []
     for f in cfg["fields"]:
