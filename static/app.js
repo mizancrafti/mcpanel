@@ -851,7 +851,8 @@ function dcRowHtml(f) {
   const arrows = `<span class="al"><button type="button" onclick="dcMove(this,-1)" title="Subir">↑</button><button type="button" onclick="dcMove(this,1)" title="Bajar">↓</button>${custom || div ? '<button type="button" onclick="dcDel(this)" title="Quitar">✕</button>' : ''}</span>`;
   if (div) return `<div class="prow dcf" data-id="${esc(f.id)}"><label style="width:200px">Divisor</label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
     <input type="checkbox" class="f-on" ${f.on ? 'checked' : ''} title="Mostrar">
-    <input type="text" class="f-value" value="${esc(f.value || DC_DIVS[0])}" style="width:260px" title="Línea del divisor (escribe la tuya)">
+    <input type="text" class="f-value" value="${esc(f.value || DC_DIVS[0])}" style="width:260px" title="Dibujo del divisor (escribe el tuyo)">
+    <label class="mut" title="Repite el dibujo hasta ocupar el ancho del embed (calculado por el texto más ancho). Si lo quitas, se usa la línea tal cual."><input type="checkbox" class="f-auto" ${f.auto !== false ? 'checked' : ''}> ancho automático</label>
     <select onchange="if(this.value){this.closest('.dcf').querySelector('.f-value').value=this.value;this.selectedIndex=0;dcPreviewSoon()}"><option value="">estilo…</option>${DC_DIVS.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>
     ${offBox}${arrows}</div></div>`;
   return `<div class="prow dcf" data-id="${esc(f.id)}"><label style="width:200px">${custom ? 'Campo personalizado' : esc(DC_NAMES[f.id] || f.id)}</label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -865,7 +866,7 @@ function dcMove(b, d) { const r = b.closest('.dcf'), o = d < 0 ? r.previousEleme
 function dcDel(b) { b.closest('.dcf').remove(); dcPreviewSoon(); }
 function dcNextId(prefix) { const used = [...document.querySelectorAll('.dcf')].map(r => r.dataset.id); let n = 1; while (used.includes(prefix + n)) n++; return prefix + n; }
 function dcAdd() { $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: dcNextId('custom'), on: true, label: '', value: '', inline: true, off: false})); dcPreviewSoon(); }
-function dcAddDiv() { $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: dcNextId('divider'), on: true, value: DC_DIVS[0], off: false})); dcPreviewSoon(); }
+function dcAddDiv() { $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: dcNextId('divider'), on: true, value: DC_DIVS[0], off: false, auto: true})); dcPreviewSoon(); }
 function dcCollect() {
   const v = id => $('#dc-' + id).value, c = id => $('#dc-' + id).checked;
   const cfg = {enabled: c('enabled'), mode: v('mode'), channel_id: v('channel_id'), interval: +v('interval') || 60,
@@ -873,10 +874,10 @@ function dcCollect() {
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
     closed_text: v('closed_text'), closed_media: c('closed_media'), playerlist_style: v('playerlist_style'), playerlist_max: +v('playerlist_max') || 40,
     thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
-    address_style: v('address_style'), offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar_mode: v('webhook_avatar_mode'), webhook_avatar: v('webhook_avatar')};
+    address_style: v('address_style'), divider_scale: +v('divider_scale') || 100, offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar_mode: v('webhook_avatar_mode'), webhook_avatar: v('webhook_avatar')};
   cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, off: r.querySelector('.f-off').checked,
     label: r.querySelector('.f-label') ? r.querySelector('.f-label').value : '', inline: r.querySelector('.f-inline') ? r.querySelector('.f-inline').checked : false,
-    ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {})}));
+    ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {}), ...(r.querySelector('.f-auto') ? {auto: r.querySelector('.f-auto').checked} : {})}));
   return cfg;
 }
 async function dcPreview() {
@@ -895,6 +896,7 @@ const DC_DEPS = [  // [id del campo, cuándo tiene sentido enseñarlo]: se escon
   ['webhook', f => f.mode === 'webhook'], ['webhook_name', f => f.mode === 'webhook'], ['webhook_avatar_mode', f => f.mode === 'webhook'], ['webhook_avatar', f => f.mode === 'webhook' && f.webhook_avatar_mode === 'url'],
   ['thumbnail', f => f.thumbnail_mode === 'url'], ['closed_media', f => f.thumbnail_mode !== 'none' || !!f.image.trim()],
   ['playerlist_style', f => dcOn(f, 'playerlist')], ['tps_command', f => dcOn(f, 'tps') || dcOn(f, 'mspt') || dcUses(f, 'tps') || dcUses(f, 'mspt')],
+  ['divider_scale', f => f.fields.some(x => x.id.startsWith('divider') && x.on && x.auto)],
   ['address', f => dcOn(f, 'address') || dcUses(f, 'address')], ['address_style', f => dcOn(f, 'address') && !!f.address.trim()],
 ];
 const dcOn = (f, id) => !!(f.fields.find(x => x.id === id) || {}).on;
@@ -961,6 +963,7 @@ async function tabDiscord() {
     <div class="prow"><label>Lista de conectados<small>Si crece mucho, deja «Conectados» al final y sin «en línea». En columnas ocupa menos y los nombres con _ no se rompen.</small></label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="dc-playerlist_style"><option value="columns" ${c.playerlist_style === 'columns' ? 'selected' : ''}>En columnas (bloque de código)</option><option value="lines" ${c.playerlist_style === 'lines' ? 'selected' : ''}>Uno por línea</option><option value="inline" ${c.playerlist_style === 'inline' ? 'selected' : ''}>Separados por comas</option></select><label class="mut">máx. <input type="number" id="dc-playerlist_max" min="1" max="100" value="${c.playerlist_max}" style="width:70px"> nombres</label></div></div>
     <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
     <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
+    <div class="prow"><label>Ajuste del ancho de los divisores<small>Discord no dice cuánto mide el embed: el panel lo estima. Si en Discord el divisor se pasa y baja de línea, baja este porcentaje; si se queda corto, súbelo.</small></label><div class="f"><input type="number" id="dc-divider_scale" min="30" max="300" value="${c.divider_scale}" style="width:90px"> %</div></div>
     <h4>Variables para los textos</h4>
     <details open><summary class="mut" style="cursor:pointer">Haz clic en una variable para insertarla donde tengas el cursor (título, descripción, pie, texto cerrado o valor de un campo personalizado)</summary>
     <table class="dcvars">${d.placeholders.map(p => `<tr onclick="dcInsertVar('${p.name}')" title="Insertar {${p.name}}"><td><code>{${p.name}}</code></td><td>${esc(p.desc)}</td></tr>`).join('')}</table></details>

@@ -1430,7 +1430,7 @@ DISCORD_DEFAULT = {
     "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922",
     "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
     "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False, "playerlist_style": "columns", "playerlist_max": 40,
-    "address_style": "block", "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
+    "address_style": "block", "divider_scale": 100, "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
     "tps_command": "", "webhook_name": "", "webhook_avatar_mode": "server", "webhook_avatar": "",
 }
 _dlock = threading.RLock()
@@ -1469,7 +1469,7 @@ def dsan(inp, base=None):
             out[k] = bool(v)
         elif isinstance(dv, int):
             try:
-                lo, hi = (15, 3600) if k == "interval" else (1, 100)
+                lo, hi = {"interval": (15, 3600), "divider_scale": (30, 300)}.get(k, (1, 100))
                 out[k] = max(lo, min(hi, int(v)))
             except (TypeError, ValueError):
                 pass
@@ -1507,6 +1507,7 @@ def dsan(inp, base=None):
             e["value"] = str(f.get("value", ""))[:1024]
         elif fid.startswith("divider"):
             e["value"] = str(f.get("value", ""))[:200] or DIVIDER
+            e["auto"] = bool(f.get("auto", True))  # ancho automático (por defecto)
         fields.append(e)
     for fid, label, on, inline in DFIELDS:
         if fid not in seen:
@@ -1590,6 +1591,53 @@ def fmt_players(names, style, mx):
     return txt[:1024]
 
 
+# Discord no dice cuánto mide un embed: se estima por el texto más ancho (px aproximados a 14 px) y se ajusta con «divider_scale».
+CHAR_PX = {" ": 3.6, "·": 3.8, "•": 5.0, "─": 8.6, "━": 8.6, "═": 8.6, "▬": 10.5, "✦": 11.0, "-": 5.0, "=": 8.2, "~": 8.2, "_": 7.4, ".": 3.8, "+": 8.2, "*": 5.5}
+EMBED_PX = 484  # ancho útil de un embed en escritorio (520 menos bordes y márgenes)
+
+
+def char_px(c):
+    return CHAR_PX.get(c, 7.4 if c.isalnum() else 9.0)
+
+
+def repeat_unit(v):
+    """Unidad que se repite en un divisor («━» en «━━━━», «· » en «· · · ·»); None si es un dibujo que no se puede estirar."""
+    v = v or ""
+    for n in range(1, len(v) // 2 + 1):
+        if (v[:n] * (len(v) // n + 1))[:len(v)] == v:
+            return v[:n]
+    return v[:1] if v.strip() and len(set(v.replace(" ", ""))) == 1 else None
+
+
+def embed_px(e):
+    """Ancho estimado del embed en px: la línea de texto más ancha (las filas de campos en línea suman sus columnas)."""
+    def w(s, px):
+        lines = [l for l in str(s).split("\n") if not l.startswith("```")]
+        return max((len(l) for l in lines), default=0) * px
+    best = max(w(e.get("title", ""), 9.0), w(e.get("description", ""), 7.4))
+    row = []
+
+    def flush():
+        nonlocal best, row
+        if row:
+            best = max(best, sum(row) + 8 * (len(row) - 1))
+            row = []
+    for f in e["fields"]:
+        if f.get("_div"):
+            flush()
+            continue
+        fw = max(w(f["name"], 7.8), w(f["value"], 7.4))
+        if f["inline"]:
+            row.append(fw)
+            if len(row) == 3:
+                flush()
+        else:
+            flush()
+            best = max(best, fw)
+    flush()
+    return best
+
+
 def clean_motd(t):
     """MOTD legible: server.properties guarda los § como \\u00A7 y los saltos de línea como \\n literales."""
     t = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), t or "")
@@ -1634,7 +1682,10 @@ def build_embed(name, cfg, st, icon=False, now=None):
         if not f["on"] or (closed and not f.get("off")):  # con el servidor cerrado solo salen los campos marcados
             continue
         if f["id"].startswith("divider"):  # Discord no tiene divisor: un campo sin título con una línea de caracteres
-            fields.append({"name": "\u200b", "value": (f.get("value") or DIVIDER)[:200], "inline": False})
+            line, unit = (f.get("value") or DIVIDER)[:200], None
+            if f.get("auto", True):
+                unit = repeat_unit(line)
+            fields.append({"name": "\u200b", "value": line, "inline": False, **({"_div": unit} if unit else {})})
             continue
         val = fill(f.get("value", "")) if f["id"].startswith("custom") else v.get(f["id"], "")
         if f["label"].strip() and str(val).strip():
@@ -1654,6 +1705,14 @@ def build_embed(name, cfg, st, icon=False, now=None):
         e["footer"] = {"text": fill(cfg["footer"])[:2048]}
     if cfg["timestamp"]:
         e["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    if any(f.get("_div") for f in fields):  # divisores con ancho automático: se estiran hasta el ancho del resto del embed
+        cap = EMBED_PX - (96 if "thumbnail" in e else 0)
+        target = cap if "image" in e else min(cap, max(220.0, embed_px(e)))
+        for f in fields:
+            unit = f.pop("_div", None)
+            if unit:
+                n = max(4, min(120, round(target * cfg["divider_scale"] / 100 / sum(char_px(c) for c in unit))))
+                f["value"] = (unit * n)[:1024]
     return e
 
 
