@@ -842,7 +842,7 @@ function dcMd(t) {  // markdown mínimo de Discord: bloques ```, títulos #, neg
     const m = /^```\n?([\s\S]*?)\n?```$/.exec(part);
     if (m) return `<pre class="dce-code">${esc(m[1])}</pre>`;
     return part.split('\n').map(l => { const h = /^(#{1,3}) (.+)$/.exec(l); return h ? `<div class="dce-h${h[1].length}">${dcInline(h[2])}</div>` : dcInline(l); }).join('<br>').replace(/<\/div><br>/g, '</div>');
-  }).join('');
+  }).join('').replace(/<br>(<pre)/g, '$1').replace(/(<\/pre>)<br>/g, '$1');  // Discord no deja línea en blanco alrededor de un bloque de código
 }
 function dcEmbedHtml(e) {
   const col = '#' + (e.color || 0).toString(16).padStart(6, '0');

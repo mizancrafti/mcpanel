@@ -93,13 +93,13 @@
   .dcpv { position:sticky; top:0; align-self:flex-start; max-width:560px; }
   .dce { background:#2b2d31; color:#dbdee1; border-left:4px solid #3fb950; border-radius:4px; padding:10px 12px; font:14px/1.35 'gg sans', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif; max-width:520px; }
   .dce-in { display:flex; gap:12px; } .dce-main { flex:1; min-width:0; } .dce-t { font-weight:700; color:#fff; margin-bottom:4px; } .dce-d { margin-bottom:6px; }
-  .dce-f { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px 10px; } .dce-f > div { grid-column:1 / -1; min-width:0; word-break:break-word; } .dce-f > div.in { grid-column:auto; }
+  .dce-f { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px 10px; } .dce-f > div { grid-column:1 / -1; min-width:0; word-break:break-word; } .dce-f > div.in { grid-column:auto; }
   .dce-f b { display:block; color:#fff; font-size:13px; } .dce-th { width:60px; height:60px; object-fit:cover; border-radius:4px; } .dce-im { max-width:100%; border-radius:4px; margin-top:8px; display:block; }
   .dce-ft { font-size:11px; color:#949ba4; margin-top:8px; } .dce code { background:#1e1f22; padding:0 3px; border-radius:3px; }
   /* Discord: títulos, bloques de código, variables */
   .dce-h1 { font-size:20px; font-weight:800; color:#fff; line-height:1.25; } .dce-h2 { font-size:17px; font-weight:700; color:#fff; } .dce-h3 { font-size:15px; font-weight:700; color:#fff; }
   .dce-ts { background:rgba(255,255,255,.08); border-radius:3px; padding:0 2px; }
-  .dce-code { background:#1e1f22; border:1px solid #1a1b1e; border-radius:4px; padding:6px 8px; margin:4px 0 0; font:12px/1.35 ui-monospace, monospace; white-space:pre-wrap; }
+  .dce-code { background:#1e1f22; border:1px solid #1a1b1e; border-radius:4px; padding:6px 8px; margin:4px 0 0; font:12px/1.35 Consolas, "Andale Mono WT", "Andale Mono", "Lucida Console", "Monaco", ui-monospace, monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
   .dcview a, .dcvars + * a { cursor:pointer; } .dcview a.on { color:var(--fg); font-weight:600; text-decoration:none; } .dcview { margin-bottom:8px; font-size:13px; }
   .dcvars { border-collapse:collapse; margin-top:6px; font-size:13px; } .dcvars td { padding:3px 10px 3px 0; vertical-align:top; } .dcvars tr { cursor:pointer; } .dcvars tr:hover td { background:var(--hover); }
   /* aviso de actualización */

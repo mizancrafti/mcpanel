@@ -1575,7 +1575,7 @@ def esc_md(t):
     return re.sub(r"([_*~`|>\\])", r"\\\1", t)
 
 
-def fmt_players(names, style, mx):
+def fmt_players(names, style, mx, inline=False):
     """Lista de conectados con un tamaño acotado: en columnas (bloque de código), una por línea o separada por comas."""
     names = sorted(names, key=str.lower)
     if not names:
@@ -1591,7 +1591,7 @@ def fmt_players(names, style, mx):
             txt = ", ".join(esc_md(x) for x in shown)
         else:  # columns: un bloque de código (no interpreta los _ de los nombres) con hasta 3 columnas
             w = max(len(x) for x in shown) + 2
-            cols = max(1, min(3, 36 // w))
+            cols = max(1, min(3, (17 if inline else 48) // w))  # un campo en línea es un tercio del embed (~17 caracteres de código); a ancho completo caben ~48
             rows = ["".join(x.ljust(w) for x in shown[i:i + cols]).rstrip() for i in range(0, len(shown), cols)]
             txt = "```\n" + "\n".join(rows) + "\n```"
         return txt + (f"\n… y {extra} más" if extra > 0 else "")
@@ -1675,7 +1675,7 @@ def build_embed(name, cfg, st, icon=False, now=None):
     v = {
         "status": cfg["status_" + st["key"]],
         "players": f"{st['online']} / {st['max']}" if st["online"] is not None else off,
-        "playerlist": fmt_players(st["names"], cfg["playerlist_style"], cfg["playerlist_max"]) if on and st["online"] is not None else off,
+        "playerlist": fmt_players(st["names"], cfg["playerlist_style"], cfg["playerlist_max"], next((f["inline"] for f in cfg["fields"] if f["id"] == "playerlist"), False)) if on and st["online"] is not None else off,
         "tps": f"{st['tps']:.2f}" if st["tps"] is not None else ("N/D" if on else off),
         "mspt": f"{st['mspt']:.1f} ms" if st["mspt"] is not None else ("N/D" if on else off),
         "cpu": f"{st['cpu']}%" if st["cpu"] is not None else off,
