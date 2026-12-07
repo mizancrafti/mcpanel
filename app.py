@@ -1607,8 +1607,8 @@ def fmt_players(names, style, mx, inline=False):
 # Discord no dice cuánto mide un embed: se estima por el texto más ancho (px aproximados a 14 px) y se ajusta con «divider_scale».
 # Son valores de reserva: la pestaña manda los reales medidos en el navegador (cfg["divider_px"]), que usa la misma tipografía que Discord.
 CHAR_PX = {" ": 3.6, "·": 3.8, "•": 5.0, "─": 10.4, "━": 7.5, "═": 10.4, "▬": 12.0, "✦": 11.0, "-": 5.0, "=": 8.2, "~": 8.2, "_": 7.4, ".": 3.8, "+": 8.2, "*": 5.5}
-EMBED_PX = 490  # ancho útil de un embed en escritorio (520 menos bordes y márgenes)
-THUMB_COL = {"server": 74, "url": 96}  # la miniatura ocupa una columna a la derecha en TODA la altura del embed: el texto no pasa por debajo
+EMBED_PX = 488  # ancho útil de un embed en escritorio: 520 - 4 (borde) - 12 y 16 (márgenes), según el CSS de Discord
+THUMB_COL = {"server": 80, "url": 96}  # la miniatura ocupa una columna a la derecha en TODA la altura del embed: 64 px del icono + 16 de hueco (80 + 16 si es una URL)
 
 
 def char_px(c):
@@ -1706,7 +1706,7 @@ def build_embed(name, cfg, st, icon=False, now=None):
             line, parts = (f.get("value") or DIVIDER)[:200], None
             if f.get("auto", True):
                 parts = stretch_parts(line)
-            fields.append({"name": "\u200b", "value": line, "inline": False, **({"_div": parts} if parts else {})})
+            fields.append({"name": "\u200b", "value": line.replace(" ", "\u00a0"), "inline": False, **({"_div": parts} if parts else {})})
             continue
         val = fill(f.get("value", "")) if f["id"].startswith("custom") else v.get(f["id"], "")
         if f["label"].strip() and str(val).strip():
@@ -1728,15 +1728,20 @@ def build_embed(name, cfg, st, icon=False, now=None):
         e["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     if any(f.get("_div") for f in fields):  # divisores con ancho automático: se estiran hasta el ancho del resto del embed
         cpx = cfg["divider_px"]
-        px = lambda t: sum(cpx.get(c, char_px(c)) for c in t)  # px reales medidos en el navegador, o los de reserva
+
+        def px(t):  # ancho de una pieza: calibrado con Discord (pieza entera) > medido por carácter > valores de reserva
+            t = t.replace(" ", "\u00a0")
+            if t in cpx:
+                return cpx[t]
+            return sum(cpx.get(c) or cpx.get(" " if c == "\u00a0" else c) or char_px(" " if c == "\u00a0" else c) for c in t)
         cap = EMBED_PX - (THUMB_COL.get(cfg["thumbnail_mode"], 96) if "thumbnail" in e else 0)
-        target = (cap if "image" in e else min(cap, max(220.0, embed_px(e, px)))) * cfg["divider_scale"] / 100
+        target = (cap if "image" in e else min(cap, max(220.0, embed_px(e, px)))) * cfg["divider_scale"] / 100 - 6  # 6 px de holgura
         for f in fields:
             parts = f.pop("_div", None)
             if parts:
                 pre, unit, suf = parts
-                n = max(2, min(150, int((target - px(pre + suf)) / px(unit))))  # hacia abajo: mejor un pelín corto que partirse en dos líneas
-                f["value"] = (pre + unit * n + suf)[:1024]
+                n = max(2, min(150, int((target - px(pre) - px(suf)) / px(unit))))  # hacia abajo: mejor un pelín corto que partirse en dos líneas
+                f["value"] = (pre + unit * n + suf).replace(" ", "\u00a0")[:1024]  # sin espacios normales: no hay dónde partir la línea (el estilo con adornos se rompía en 3)
     return e
 
 
