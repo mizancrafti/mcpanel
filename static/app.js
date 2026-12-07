@@ -980,14 +980,14 @@ async function tabDiscord() {
     <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
     <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
     <div class="prow"><label>Ajuste del ancho de los divisores<small>El panel mide cada símbolo con la tipografía de Discord y estima el ancho del embed (sin la columna de la miniatura). Si aun así en Discord el divisor se pasa y baja de línea, baja este porcentaje; si se queda corto, súbelo.</small></label><div class="f"><input type="number" id="dc-divider_scale" min="30" max="300" value="${c.divider_scale}" style="width:90px"> %</div></div>
-    <h4>Variables para los textos</h4>
-    <details open><summary class="mut" style="cursor:pointer">Haz clic en una variable para insertarla donde tengas el cursor (título, descripción, pie, texto cerrado o valor de un campo personalizado)</summary>
-    <table class="dcvars">${d.placeholders.map(p => `<tr onclick="dcInsertVar('${p.name}')" title="Insertar {${p.name}}"><td><code>{${p.name}}</code></td><td>${esc(p.desc)}</td></tr>`).join('')}</table></details>
     <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>
   </div>
   <div class="rr dcpv"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4>
     <div class="dcview mut">Ver como: <a class="on" data-v="" onclick="dcSetView('')">estado actual</a> · <a data-v="off" onclick="dcSetView('off')">cerrado</a> · <a data-v="starting" onclick="dcSetView('starting')">iniciando</a></div>
-    <div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div></div>`;
+    <div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div>
+  <div class="rr dcvc"><h4 style="margin-top:0">Variables para los textos</h4>
+    <p class="mut" style="margin:0 0 6px;font-size:12px">Haz clic en una variable para insertarla donde tengas el cursor (título, descripción, pie, texto cerrado o valor de un campo personalizado).</p>
+    <table class="dcvars">${d.placeholders.map(p => `<tr onclick="dcInsertVar('${p.name}')" title="Insertar {${p.name}}"><td><code>{${p.name}}</code></td><td>${esc(p.desc)}</td></tr>`).join('')}</table></div></div>`;
   const form = document.querySelector('.dcs > .rr');
   form.addEventListener('input', dcPreviewSoon); form.addEventListener('change', dcPreviewSoon);
   form.addEventListener('input', dcDeps); form.addEventListener('change', dcDeps); dcDeps();
