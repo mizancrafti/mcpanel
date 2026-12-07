@@ -876,6 +876,11 @@ function dcDel(b) { b.closest('.dcf').remove(); dcPreviewSoon(); }
 function dcNextId(prefix) { const used = [...document.querySelectorAll('.dcf')].map(r => r.dataset.id); let n = 1; while (used.includes(prefix + n)) n++; return prefix + n; }
 function dcAdd() { $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: dcNextId('custom'), on: true, label: '', value: '', inline: true, off: false})); dcPreviewSoon(); }
 function dcAddDiv() { $('#dc-fields').insertAdjacentHTML('beforeend', dcRowHtml({id: dcNextId('divider'), on: true, value: DC_DIVS[0], off: false, auto: true})); dcPreviewSoon(); }
+const DC_FONT = '14px "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif';  // la tipografía de Discord
+function dcMeasure(text) {  // ancho (px a 14 px) de cada carácter con la misma tipografía y los mismos tipos de reserva que Discord
+  const ctx = dcMeasure.c || (dcMeasure.c = document.createElement('canvas').getContext('2d')); ctx.font = DC_FONT;
+  return Object.fromEntries([...new Set([...text])].slice(0, 80).map(c => [c, +ctx.measureText(c).width.toFixed(2)]));
+}
 function dcCollect() {
   const v = id => $('#dc-' + id).value, c = id => $('#dc-' + id).checked;
   const cfg = {enabled: c('enabled'), mode: v('mode'), channel_id: v('channel_id'), interval: +v('interval') || 60,
@@ -883,7 +888,7 @@ function dcCollect() {
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
     closed_text: v('closed_text'), closed_media: c('closed_media'), playerlist_style: v('playerlist_style'), playerlist_max: +v('playerlist_max') || 40,
     thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
-    address_style: v('address_style'), uptime_style: v('uptime_style'), divider_scale: +v('divider_scale') || 100, offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar_mode: v('webhook_avatar_mode'), webhook_avatar: v('webhook_avatar')};
+    address_style: v('address_style'), uptime_style: v('uptime_style'), divider_scale: +v('divider_scale') || 100, divider_px: dcMeasure([...document.querySelectorAll('.dcf[data-id^=divider] .f-value')].map(i => i.value).join('')), offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar_mode: v('webhook_avatar_mode'), webhook_avatar: v('webhook_avatar')};
   cfg.fields = [...document.querySelectorAll('.dcf')].map(r => ({id: r.dataset.id, on: r.querySelector('.f-on').checked, off: r.querySelector('.f-off').checked,
     label: r.querySelector('.f-label') ? r.querySelector('.f-label').value : '', inline: r.querySelector('.f-inline') ? r.querySelector('.f-inline').checked : false,
     ...(r.querySelector('.f-value') ? {value: r.querySelector('.f-value').value} : {}), ...(r.querySelector('.f-auto') ? {auto: r.querySelector('.f-auto').checked} : {})}));
@@ -974,7 +979,7 @@ async function tabDiscord() {
     <div class="prow"><label>Lista de conectados<small>Si crece mucho, deja «Conectados» al final y sin «en línea». En columnas ocupa menos y los nombres con _ no se rompen.</small></label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="dc-playerlist_style"><option value="columns" ${c.playerlist_style === 'columns' ? 'selected' : ''}>En columnas (bloque de código)</option><option value="lines" ${c.playerlist_style === 'lines' ? 'selected' : ''}>Uno por línea</option><option value="inline" ${c.playerlist_style === 'inline' ? 'selected' : ''}>Separados por comas</option></select><label class="mut">máx. <input type="number" id="dc-playerlist_max" min="1" max="100" value="${c.playerlist_max}" style="width:70px"> nombres</label></div></div>
     <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
     <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
-    <div class="prow"><label>Ajuste del ancho de los divisores<small>Discord no dice cuánto mide el embed: el panel lo estima. Si en Discord el divisor se pasa y baja de línea, baja este porcentaje; si se queda corto, súbelo.</small></label><div class="f"><input type="number" id="dc-divider_scale" min="30" max="300" value="${c.divider_scale}" style="width:90px"> %</div></div>
+    <div class="prow"><label>Ajuste del ancho de los divisores<small>El panel mide cada símbolo con la tipografía de Discord y estima el ancho del embed (sin la columna de la miniatura). Si aun así en Discord el divisor se pasa y baja de línea, baja este porcentaje; si se queda corto, súbelo.</small></label><div class="f"><input type="number" id="dc-divider_scale" min="30" max="300" value="${c.divider_scale}" style="width:90px"> %</div></div>
     <h4>Variables para los textos</h4>
     <details open><summary class="mut" style="cursor:pointer">Haz clic en una variable para insertarla donde tengas el cursor (título, descripción, pie, texto cerrado o valor de un campo personalizado)</summary>
     <table class="dcvars">${d.placeholders.map(p => `<tr onclick="dcInsertVar('${p.name}')" title="Insertar {${p.name}}"><td><code>{${p.name}}</code></td><td>${esc(p.desc)}</td></tr>`).join('')}</table></details>
