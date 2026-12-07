@@ -1484,7 +1484,7 @@ def dsan(inp, base=None):
     if isinstance(dp, dict):
         for ch, v in list(dp.items())[:80]:
             try:
-                if len(str(ch)) == 1 and 1 <= float(v) <= 40:
+                if 1 <= len(str(ch)) <= 16 and 1 <= float(v) <= 400:
                     out["divider_px"][str(ch)] = round(float(v), 2)
             except (TypeError, ValueError):
                 pass
@@ -1528,7 +1528,9 @@ def dsan(inp, base=None):
 
 
 def dcfg(name):
-    return dsan(dload().get(name, {}).get("cfg", {}), {**DISCORD_DEFAULT, "fields": None})
+    cfg = dsan(dload().get(name, {}).get("cfg", {}), {**DISCORD_DEFAULT, "fields": None})
+    cfg["divider_px"].update(dload().get(name, {}).get("glyph_px", {}))  # calibrado con Discord > medido en el navegador
+    return cfg
 
 
 def fmt_bytes(b):
@@ -1872,7 +1874,7 @@ def discord_worker():
 def discord_get(name):
     server_dir(name)
     rec = dload().get(name, {})
-    return jsonify(cfg=dcfg(name), token_set=bool(rec.get("token")), webhook_set=bool(rec.get("webhook_url")),
+    return jsonify(cfg=dcfg(name), glyph_px=rec.get("glyph_px", {}), calibrating=bool(rec.get("calib")), token_set=bool(rec.get("token")), webhook_set=bool(rec.get("webhook_url")),
                    message_id=rec.get("message_id"), last_error=rec.get("last_error"), last_ok=rec.get("last_ok"),
                    placeholders=[{"name": n, "desc": d} for n, d in DC_VARS])
 
@@ -1905,6 +1907,7 @@ def discord_preview(name):
     """Vista previa con la configuración sin guardar. Las estadísticas se cachean 15 s."""
     server_dir(name)
     cfg = dsan((request.json or {}).get("cfg"), dcfg(name))
+    cfg["divider_px"].update(dload().get(name, {}).get("glyph_px", {}))
     c = _prev_cache.get(name)
     if c and time.time() - c[0] < 15:
         st = c[1]
@@ -1920,6 +1923,122 @@ def discord_preview(name):
     if has_icon:
         e["thumbnail"] = {"url": f"/api/servers/{name}/fs/download?path=server-icon.png"}
     return jsonify(embed=e, rcon_error=st.get("rcon_error"), has_icon=server_icon(name) is not None, view=st["key"])
+
+
+# ---- calibración de los divisores con el propio Discord
+# Cada símbolo mide distinto según la tipografía de quien mira: lo único fiable es mirarlo en Discord. El bot manda un mensaje
+# de prueba con líneas de longitud creciente de cada pieza; la persona elige la última que NO se parte y de ahí sale el ancho real.
+CAL_FACTORS = (0.75, 0.85, 0.93, 1.0, 1.07, 1.16, 1.28, 1.45)
+
+
+def discord_target(name, cfg):
+    rec = dload().get(name, {})
+    if cfg["mode"] == "webhook":
+        hook = rec.get("webhook_url", "")
+        if not WEBHOOK_RE.match(hook or ""):
+            raise RuntimeError("falta la URL del webhook (o no es válida)")
+        return hook, None, lambda mid: f"{hook}/messages/{mid}", "?wait=true"
+    if not rec.get("token") or not cfg["channel_id"]:
+        raise RuntimeError("falta el token del bot o el ID del canal")
+    base = f"https://discord.com/api/v10/channels/{cfg['channel_id']}/messages"
+    return base, rec["token"], lambda mid: f"{base}/{mid}", ""
+
+
+def cal_delete(name, cfg):
+    calib = dload().get(name, {}).get("calib") or {}
+    if calib.get("message_id"):
+        try:
+            base, tok, murl, _ = discord_target(name, cfg)
+            discord_req("DELETE", murl(calib["message_id"]), tok)
+        except Exception:
+            pass
+    dmutate(name, calib=None)
+
+
+@app.post("/api/servers/<name>/discord/calibrate")
+def discord_calibrate(name):
+    server_dir(name)
+    cfg = dsan((request.json or {}).get("cfg"), dcfg(name))
+    cfg["divider_px"].update(dload().get(name, {}).get("glyph_px", {}))
+    done = dload().get(name, {}).get("glyph_px", {})
+    pieces = []
+    for f in cfg["fields"]:
+        if f["id"].startswith("divider") and f["on"] and f.get("auto", True):
+            parts = stretch_parts((f.get("value") or DIVIDER)[:200])
+            for pc in (parts or ()):
+                pc = pc.replace(" ", "\u00a0")
+                if pc.strip("\u00a0") and pc not in pieces:
+                    pieces.append(pc)
+    if not pieces:
+        return jsonify(error="no hay divisores con ancho automático que calibrar"), 400
+    pieces = sorted(pieces, key=lambda p: p in done)[:3]  # primero los que aún no están calibrados; 3 por ronda (límite de campos)
+    try:
+        base, tok, murl, query = discord_target(name, cfg)
+    except RuntimeError as e:
+        return jsonify(error=str(e)), 400
+    cal_delete(name, cfg)  # si había una prueba anterior sin resolver, se borra
+    icon = server_icon(name) if cfg["thumbnail_mode"] == "server" else None
+    thumb = bool(icon) or (cfg["thumbnail_mode"] == "url" and cfg["thumbnail"])
+    col = EMBED_PX - (THUMB_COL.get(cfg["thumbnail_mode"], 96) if thumb else 0)
+    cpx = cfg["divider_px"]
+    ks, fields = {}, []
+    for pi, pc in enumerate(pieces):
+        w0 = cpx.get(pc) or sum(cpx.get(c) or cpx.get(" " if c == "\u00a0" else c) or char_px(" " if c == "\u00a0" else c) for c in pc)
+        kl = sorted({max(1, int(col / (w0 * fa))) for fa in CAL_FACTORS})
+        ks[pc] = kl
+        for ki, k in zip("ABCDEFGH", kl):
+            fields.append({"name": f"{pi + 1}{ki}", "value": (pc * k)[:1024], "inline": False})
+    legend = "\n".join(f"**{i + 1}** = {p!r}".replace("'", "`").replace("\\xa0", " ") for i, p in enumerate(pieces))
+    embed = {"title": "Calibración de divisores (mensaje temporal)", "color": 0x5865F2, "fields": fields,
+             "description": "Cada campo de abajo tiene una línea de símbolos. Mira cuál es la **última** (la más larga) que cabe en **una sola línea**, "
+                            "sin partirse en dos, y elígela en el panel. Después este mensaje se borra solo.\n" + legend}
+    payload = {"embeds": [embed], "allowed_mentions": {"parse": []}}
+    files = None
+    if icon:
+        embed["thumbnail"] = {"url": "attachment://server-icon.png"}
+        payload["attachments"] = [{"id": 0, "filename": "server-icon.png"}]
+        files = [("server-icon.png", icon, "image/png")]
+    elif thumb:
+        embed["thumbnail"] = {"url": cfg["thumbnail"]}
+    code, j = discord_req("POST", base + query, tok, payload, files)
+    if code not in (200, 201) or not j.get("id"):
+        return jsonify(error=j.get("message") or f"Discord respondió {code}"), 502
+    dmutate(name, calib={"message_id": j["id"], "ks": ks, "col": col})
+    return jsonify(pieces=[{"key": p, "label": p.replace("\u00a0", "␣"), "letters": list("ABCDEFGH"[:len(ks[p])])} for p in pieces])
+
+
+@app.post("/api/servers/<name>/discord/calibrate/apply")
+def discord_calibrate_apply(name):
+    server_dir(name)
+    rec = dload().get(name, {})
+    calib = rec.get("calib")
+    if not calib:
+        return jsonify(error="no hay ninguna calibración en curso"), 400
+    saved, notes = dict(rec.get("glyph_px", {})), []
+    for pc, idx in ((request.json or {}).get("choices") or {}).items():
+        kl = calib["ks"].get(pc)
+        if not kl:
+            continue
+        idx, col = int(idx), calib["col"]
+        if idx < 0:  # ni la más corta cabe: el símbolo es más ancho de lo previsto
+            w = col / (kl[0] * 0.8)
+            notes.append(f"«{pc}»: ninguna línea cabía; vuelve a calibrar para afinar")
+        elif idx >= len(kl) - 1:  # cabían todas: el símbolo es más estrecho de lo previsto
+            w = col / kl[-1]
+            notes.append(f"«{pc}»: cabían todas; vuelve a calibrar para afinar")
+        else:  # cabe K_idx pero no K_idx+1: el ancho está entre col/K_next y col/K_fit (se queda al 75 % hacia el lado seguro)
+            w = col / (kl[idx] + 0.25 * (kl[idx + 1] - kl[idx]))
+        saved[pc] = round(w, 2)
+    dmutate(name, glyph_px=saved)
+    cal_delete(name, dcfg(name))
+    return jsonify(ok=True, saved=saved, notes=notes)
+
+
+@app.delete("/api/servers/<name>/discord/calibrate")
+def discord_calibrate_cancel(name):
+    server_dir(name)
+    cal_delete(name, dcfg(name))
+    return jsonify(ok=True)
 
 
 @app.post("/api/servers/<name>/discord/send")

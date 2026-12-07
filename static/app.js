@@ -910,7 +910,7 @@ const DC_DEPS = [  // [id del campo, cuándo tiene sentido enseñarlo]: se escon
   ['webhook', f => f.mode === 'webhook'], ['webhook_name', f => f.mode === 'webhook'], ['webhook_avatar_mode', f => f.mode === 'webhook'], ['webhook_avatar', f => f.mode === 'webhook' && f.webhook_avatar_mode === 'url'],
   ['thumbnail', f => f.thumbnail_mode === 'url'], ['closed_media', f => f.thumbnail_mode !== 'none' || !!f.image.trim()],
   ['playerlist_style', f => dcOn(f, 'playerlist')], ['tps_command', f => dcOn(f, 'tps') || dcOn(f, 'mspt') || dcUses(f, 'tps') || dcUses(f, 'mspt')],
-  ['divider_scale', f => f.fields.some(x => x.id.startsWith('divider') && x.on && x.auto)],
+  ['divider_scale', f => f.fields.some(x => x.id.startsWith('divider') && x.on && x.auto)], ['calbtn', f => f.fields.some(x => x.id.startsWith('divider') && x.on && x.auto)],
   ['uptime_style', f => dcOn(f, 'uptime')],
   ['address', f => dcOn(f, 'address') || dcUses(f, 'address')], ['address_style', f => dcOn(f, 'address') && !!f.address.trim()],
 ];
@@ -940,6 +940,28 @@ async function dcSend(isNew) {
   catch (e) { alert('Error: ' + e.message); }
   tabDiscord();
 }
+// calibración: el bot manda un mensaje de prueba y se elige la última línea que cabe sin partirse; de ahí sale el ancho real en Discord
+let dcCalPieces = [];
+async function dcCalStart() {
+  const box = $('#dc-cal'); box.innerHTML = '<p class="mut">Enviando el mensaje de prueba a Discord...</p>';
+  try {
+    await dcSave(true);
+    const r = await api(`/api/servers/${cur}/discord/calibrate`, {method: 'POST', headers: J, body: JSON.stringify({cfg: dcCollect()})});
+    dcCalPieces = r.pieces;
+    box.innerHTML = `<p style="margin:8px 0">Te he mandado un mensaje de prueba al canal de Discord. Mira cuál es la <b>última</b> (la más larga) de las líneas de cada símbolo que cabe en <b>una sola línea</b>, sin partirse, y elígela:</p>` +
+      r.pieces.map((p, i) => `<div style="margin:4px 0"><b>${i + 1}</b> = <code>${esc(p.label)}</code> → <select id="dc-cal${i}"><option value="-1">ni la más corta cabe</option>${p.letters.map((l, k) => `<option value="${k}" ${k === 3 ? 'selected' : ''}>${i + 1}${l}</option>`).join('')}</select></div>`).join('') +
+      `<div class="bar" style="margin-top:8px"><button type="button" onclick="dcCalApply()">Guardar calibración</button><button type="button" class="red" onclick="dcCalCancel()">Cancelar y borrar la prueba</button></div>`;
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+async function dcCalApply() {
+  const choices = {}; dcCalPieces.forEach((p, i) => choices[p.key] = +$('#dc-cal' + i).value);
+  try {
+    const r = await api(`/api/servers/${cur}/discord/calibrate/apply`, {method: 'POST', headers: J, body: JSON.stringify({choices})});
+    $('#dc-cal').innerHTML = `<p class="mut">Calibrado (el mensaje de prueba se ha borrado). ${Object.entries(r.saved).map(([k, v]) => esc(k.replace(/\u00a0/g, '␣')) + ' = ' + v + ' px').join(' · ')}${r.notes.length ? '<br>' + r.notes.map(esc).join('<br>') : ''}</p>`;
+    dcPreview();
+  } catch (e) { alert(e.message); }
+}
+async function dcCalCancel() { try { await api(`/api/servers/${cur}/discord/calibrate`, {method: 'DELETE'}); } catch {} $('#dc-cal').innerHTML = ''; }
 async function tabDiscord() {
   const d = await api(`/api/servers/${cur}/discord`), c = d.cfg; dcView = ''; dcLast = null;
   const t = (id, label, val, ph = '', w = 360) => `<div class="prow"><label>${label}</label><div class="f"><input type="text" id="dc-${id}" value="${esc(val)}" placeholder="${esc(ph)}" style="width:${w}px;max-width:100%"></div></div>`;
@@ -979,6 +1001,7 @@ async function tabDiscord() {
     <div class="prow"><label>Lista de conectados<small>Si crece mucho, deja «Conectados» al final y sin «en línea». En columnas ocupa menos y los nombres con _ no se rompen.</small></label><div class="f" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="dc-playerlist_style"><option value="columns" ${c.playerlist_style === 'columns' ? 'selected' : ''}>En columnas (bloque de código)</option><option value="lines" ${c.playerlist_style === 'lines' ? 'selected' : ''}>Uno por línea</option><option value="inline" ${c.playerlist_style === 'inline' ? 'selected' : ''}>Separados por comas</option></select><label class="mut">máx. <input type="number" id="dc-playerlist_max" min="1" max="100" value="${c.playerlist_max}" style="width:70px"> nombres</label></div></div>
     <div id="dc-fields">${c.fields.map(dcRowHtml).join('')}</div>
     <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
+    <div class="prow"><label>Calibrar con Discord<small>Cada símbolo mide distinto según la tipografía de quien lo mira, y el único que cuenta es Discord. El bot manda un mensaje de prueba con líneas de distinta longitud y tú eliges la última que no se parte: de ahí sale el ancho real (se guarda y se usa siempre).</small></label><div class="f"><button type="button" id="dc-calbtn" onclick="dcCalStart()">Calibrar los divisores con Discord</button> <span class="mut" id="dc-calinfo">${Object.keys(d.glyph_px || {}).length ? 'Calibrado: ' + Object.entries(d.glyph_px).map(([k, v]) => esc(k.replace(/\u00a0/g, '␣')) + ' = ' + v + ' px').join(' · ') : 'Sin calibrar: usa los anchos medidos en tu navegador.'}</span><div id="dc-cal"></div></div></div>
     <div class="prow"><label>Ajuste del ancho de los divisores<small>El panel mide cada símbolo con la tipografía de Discord y estima el ancho del embed (sin la columna de la miniatura). Si aun así en Discord el divisor se pasa y baja de línea, baja este porcentaje; si se queda corto, súbelo.</small></label><div class="f"><input type="number" id="dc-divider_scale" min="30" max="300" value="${c.divider_scale}" style="width:90px"> %</div></div>
     <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>
   </div>
