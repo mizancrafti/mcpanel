@@ -968,7 +968,7 @@ async function tabDiscord() {
   const ck = (id, label, on) => `<div class="prow"><label>${label}</label><div class="f"><input type="checkbox" id="dc-${id}" ${on ? 'checked' : ''}></div></div>`;
   const col = (id, label, val) => `<div class="prow"><label>${label}</label><div class="f"><input type="color" id="dc-${id}" value="${esc(val)}"></div></div>`;
   const sel = (id, label, val, opts) => `<div class="prow"><label>${label}</label><div class="f"><select id="dc-${id}">${opts.map(([v, n]) => `<option value="${v}" ${val === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div></div>`;
-  $('#tab').innerHTML = `<div class="split dcs"><div class="rr" style="max-width:760px">
+  $('#tab').innerHTML = `<div class="split dcs"><div class="rr">
     <p class="mut" style="margin-top:0">Un embed en Discord con el estado del servidor. El bot <b>edita siempre el mismo mensaje</b> (si lo borras, crea otro). Se actualiza cada cierto tiempo y al momento si el servidor se enciende/apaga o entra o sale alguien.</p>
     <div id="dc-st" class="${d.last_error ? 'err' : 'mut'}">${d.last_error ? 'Último error: ' + esc(d.last_error) : d.last_ok ? 'Última actualización correcta: ' + new Date(d.last_ok * 1000).toLocaleString() : 'Aún no se ha enviado nada.'}${d.message_id ? ' · mensaje ' + esc(d.message_id) : ''}</div>
     <h4>Conexión</h4>
