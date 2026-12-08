@@ -170,7 +170,7 @@ for f in mc-rcon mc-stop.sh mc-prestart.sh; do
         cp -a "$D/usr/local/bin/$f" "$D/usr/local/bin/$f.bak"; say "  $f cambia: la versión anterior queda en $f.bak"
     fi
 done
-install -m 755 "$HERE"/scripts/mc-rcon "$HERE"/scripts/mc-stop.sh "$HERE"/scripts/mc-prestart.sh "$D/usr/local/bin/"
+install -m 755 "$HERE"/scripts/mc-rcon "$HERE"/scripts/mc-stop.sh "$HERE"/scripts/mc-prestart.sh "$HERE"/scripts/mc-log "$D/usr/local/bin/"
 
 say "instalando el actualizador (botón «Actualizar» del panel) y la versión instalada"
 sed -e "s|@DIR@|$DIR|g" -e "s|@REPO@|${MCPANEL_REPO:-mizancrafti/mcpanel}|g" -e "s|@BRANCH@|${MCPANEL_BRANCH:-main}|g" \

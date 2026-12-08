@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Anota una línea en <carpeta-del-servidor>/logs/panel.log con el MISMO formato que las líneas de latest.log
+(hora, hilo y logger copiados del propio log del servidor), igual que hace el panel con un «say».
+Lo usa mc-stop.sh para que los avisos del cierre salgan en la consola como un say.
+
+Uso:  mc-log <carpeta-del-servidor> <texto...>      p. ej.  mc-log /srv/minecraft/survival "[server] Reiniciando en 30 segundos..."
+"""
+import os
+import re
+import sys
+import time
+
+MONTHS_ES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"]
+MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+LOGLINE = re.compile(r"^\[([^\]]+)\] (\[Server thread/INFO\](?: \[[^\]]*\])?):")
+
+
+def log_style(latest):
+    """(muestra de hora, cabecera) de una línea del hilo del servidor en latest.log; así se copia el formato exacto."""
+    try:
+        with open(latest, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 65536))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None, "[Server thread/INFO]"
+    best = None
+    for l in reversed(lines):
+        m = LOGLINE.match(l)
+        if m:
+            if "MinecraftServer" in m.group(2):
+                return m.group(1), m.group(2)
+            best = best or m
+    return (best.group(1), best.group(2)) if best else (None, "[Server thread/INFO]")
+
+
+def fmt_now(sample):
+    """Hora actual con el mismo formato que la muestra (05dic2026 16:34:21.826, 2026-12-05 16:34:21 o 16:34:21)."""
+    t = time.time()
+    lt, ms = time.localtime(t), int(t % 1 * 1000)
+    hms = time.strftime("%H:%M:%S", lt)
+    sample = sample or ""
+    m = re.match(r"^\d{2}([A-Za-z.]{3,5})\d{4} \d{2}:\d{2}:\d{2}(\.\d+)?$", sample)
+    if m:
+        es = m.group(1).lower().rstrip(".") in [x.lower() for x in MONTHS_ES] + ["sep"]
+        mon = (MONTHS_ES if es else MONTHS_EN)[lt.tm_mon - 1]
+        return f"{lt.tm_mday:02d}{mon}{lt.tm_year} {hms}" + (f".{ms:03d}" if m.group(2) else "")
+    m = re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$", sample)
+    if m:
+        return time.strftime("%Y-%m-%d ", lt) + hms + (f".{ms:03d}" if m.group(1) else "")
+    return hms + (f".{ms:03d}" if re.match(r"^\d{2}:\d{2}:\d{2}\.\d+$", sample) else "")
+
+
+def main(argv):
+    if len(argv) < 3 or argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 2
+    folder, text = argv[1], " ".join(argv[2:])
+    logs = os.path.join(folder, "logs")
+    if not os.path.isdir(logs):
+        return 0
+    f = os.path.join(logs, "panel.log")
+    try:
+        if os.path.getsize(f) > 1_000_000:  # rotación sencilla, como en el panel
+            os.replace(f, os.path.join(logs, "panel-old.log"))
+    except OSError:
+        pass
+    text = re.sub("§.", "", text).replace("\n", " ")
+    sample, header = log_style(os.path.join(logs, "latest.log"))
+    try:
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(f"[{fmt_now(sample)}] {header}: {text}\n")
+    except OSError as e:
+        print(f"mc-log: no puedo escribir en {f}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -34,10 +34,14 @@ if [ -z "$RCON" ]; then
 fi
 rc() { "$RCON" -H "$HOST" -P "$PORT" -p "$PASS" "$@" > /dev/null || { echo "[mc-stop] mc-rcon falló con: $*"; return 1; }; }
 
-# Minecraft no deja el tellraw en latest.log: lo que se avisa se anota en logs/panel.log (se ve en el panel)
+# Minecraft no deja el tellraw en latest.log: lo que se avisa se anota en logs/panel.log (se ve en el panel).
+# mc-log copia el formato EXACTO de las líneas de latest.log, así que los avisos salen en la consola igual que un «say».
+LOGTOOL=""
+for c in "$HERE/mc-log" /usr/local/bin/mc-log; do [ -x "$c" ] && { LOGTOOL="$c"; break; }; done
 plog() {
     [ -d "$ROOT/$DIR/logs" ] || return 0
-    printf '[%s] [mc-stop/INFO]: %s\n' "$(date +%H:%M:%S)" "$(printf '%s' "$1" | sed 's/§.//g')" >> "$ROOT/$DIR/logs/panel.log" 2>/dev/null || true
+    if [ -n "$LOGTOOL" ] && "$LOGTOOL" "$ROOT/$DIR" "$1" 2>/dev/null; then return 0; fi
+    printf '[%s] [Server thread/INFO]: %s\n' "$(date +%H:%M:%S)" "$(printf '%s' "$1" | sed 's/§.//g')" >> "$ROOT/$DIR/logs/panel.log" 2>/dev/null || true   # sin mc-log: formato sencillo
 }
 
 if [ "$TEST" = 1 ]; then
@@ -49,6 +53,7 @@ if [ "$TEST" = 1 ]; then
     echo "rcon.port ....... $PORT"
     echo "rcon.password ... $([ -n "$PASS" ] && echo "definida (${#PASS} caracteres)" || echo 'VACÍA')"
     echo "mc-rcon ........ ${RCON:-NO ENCONTRADO (instálalo junto a mc-stop.sh o en /usr/local/bin)}"
+    echo "mc-log ......... ${LOGTOOL:-NO ENCONTRADO (los avisos saldrán en la consola con otro formato que un say)}"
     echo "python3 ......... $(command -v python3 || echo 'NO ENCONTRADO') $(python3 --version 2>&1)"
     echo "MainPID de $UNIT: $(systemctl show -p MainPID --value "$UNIT" 2>&1)"
     echo "--- probando RCON con la orden 'list' (no escribe nada en el chat):"
