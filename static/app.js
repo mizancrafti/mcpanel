@@ -14,7 +14,7 @@ const JSONX = ['json', 'json5', 'jsonc'];
 const SLUG = {console:'consola', logs:'logs', crashes:'crashes', files:'archivos', props:'propiedades', mods:'mods', players:'jugadores', discord:'discord', fake:'cerrado'};
 const TAB_OF = Object.fromEntries(Object.entries(SLUG).map(([k, v]) => [v, k]));
 const ic = (n, cls = '') => `<svg class="ic ${cls}"><use href="#i-${n}"/></svg>`;
-const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', discord:'Discord', fake:'Servidor cerrado'};
+const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', discord:'Status Discord', fake:'Servidor cerrado'};
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
