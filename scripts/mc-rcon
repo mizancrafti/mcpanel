@@ -2,7 +2,7 @@
 """Cliente RCON mínimo para Minecraft. Solo usa la librería estándar de Python: no hay que instalar nada.
 
 Uso:  mc-rcon -H 127.0.0.1 -P 25575 -p CONTRASEÑA "list" ["otra orden" ...]
-También lee MCRCON_HOST, MCRCON_PORT y MCRCON_PASS. Imprime la respuesta de cada orden.
+También lee MCRCON_HOST, MCRCON_PORT, MCRCON_PASS y MCRCON_TIMEOUT (segundos de espera, 10 por defecto). Imprime la respuesta de cada orden.
 Salida: 0 si todo fue bien, 1 si falla la conexión o la contraseña, 2 si faltan datos.
 """
 import os
@@ -75,7 +75,7 @@ def main(argv):
         print("mc-rcon: falta la orden a enviar (mira --help)", file=sys.stderr)
         return 2
     try:
-        for text in run(host, port, password, commands):
+        for text in run(host, port, password, commands, float(os.environ.get("MCRCON_TIMEOUT", "10"))):
             text = re.sub("§.", "", text)            # quitar códigos de color
             if text:
                 print(text)

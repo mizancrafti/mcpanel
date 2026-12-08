@@ -32,7 +32,18 @@ RCON="${MC_RCON:-}"
 if [ -z "$RCON" ]; then
     for c in "$HERE/mc-rcon" /usr/local/bin/mc-rcon; do [ -x "$c" ] && { RCON="$c"; break; }; done
 fi
-rc() { "$RCON" -H "$HOST" -P "$PORT" -p "$PASS" "$@" > /dev/null || { echo "[mc-stop] mc-rcon falló con: $*"; return 1; }; }
+# RC_TO = segundos máximos de espera de esa orden (5 por defecto: un aviso no debe dejar el cierre colgado 10 s por orden).
+# Si RCON tarda 3 s o más, lo dice en el journal: es la pista para saber por qué el cierre va lento.
+rc() {
+    local t0=$SECONDS rcode d
+    MCRCON_TIMEOUT="${RC_TO:-5}" "$RCON" -H "$HOST" -P "$PORT" -p "$PASS" "$@" > /dev/null; rcode=$?
+    d=$((SECONDS - t0))
+    [ "$d" -ge 3 ] && echo "[mc-stop] ATENCIÓN: RCON tardó ${d} s con: $*"
+    [ "$rcode" -ne 0 ] && { echo "[mc-stop] mc-rcon falló con: $*"; return 1; }
+    return 0
+}
+stamp() { echo "[mc-stop] +${SECONDS}s $*"; }   # segundos desde que empezó el cierre
+SECONDS=0
 
 # Minecraft no deja el tellraw en latest.log: lo que se avisa se anota en logs/panel.log (se ve en el panel).
 # mc-log copia el formato EXACTO de las líneas de latest.log, así que los avisos salen en la consola igual que un «say».
@@ -57,8 +68,9 @@ if [ "$TEST" = 1 ]; then
     echo "python3 ......... $(command -v python3 || echo 'NO ENCONTRADO') $(python3 --version 2>&1)"
     echo "MainPID de $UNIT: $(systemctl show -p MainPID --value "$UNIT" 2>&1)"
     echo "--- probando RCON con la orden 'list' (no escribe nada en el chat):"
-    out="$("${RCON:-/nonexistent}" -H "$HOST" -P "$PORT" -p "$PASS" "list" 2>&1)"; code=$?
+    t0="$(date +%s%N)"; out="$("${RCON:-/nonexistent}" -H "$HOST" -P "$PORT" -p "$PASS" "list" 2>&1)"; code=$?
     echo "$out"
+    echo "RCON respondió en $(( ($(date +%s%N) - t0) / 1000000 )) ms (normal: menos de 100 ms; si son segundos, ahí se va el tiempo del cierre)"
     [ $code -eq 0 ] && echo "RESULTADO: RCON funciona." || echo "RESULTADO: RCON FALLA (código $code)."
     exit 0
 fi
@@ -72,7 +84,7 @@ if [ "$(prop enable-rcon)" != "true" ] || [ -z "$PASS" ]; then
     echo "[mc-stop] RCON desactivado o sin contraseña en $PROPS; systemd parará el servidor sin aviso"
     exit 0
 fi
-echo "[mc-stop] cuenta atrás de $NAME iniciada (RCON $HOST:$PORT)"
+stamp "cuenta atrás de $NAME iniciada (RCON $HOST:$PORT)"
 
 # Igual que el panel: "say" por RCON saldría como [Rcon], así que se usa tellraw con nuestra etiqueta.
 say() {
@@ -93,17 +105,19 @@ sleep $((5 * S))
 say "$MSG_5"
 sleep $((5 * S))
 say "$MSG_CLOSE"
-echo "[mc-stop] enviando save-all y stop"
-rc "save-all"
+stamp "cuenta atrás terminada: enviando save-all"
+RC_TO=60 rc "save-all"   # guardar el mundo puede tardar
+stamp "save-all terminado: enviando stop"
 rc "stop"
+stamp "stop enviado: esperando a que el servidor termine"
 
 # esperar a que el proceso principal termine de verdad (guardado del mundo), hasta 90 s
 PID="$(systemctl show -p MainPID --value "$UNIT" 2>/dev/null)"
 if [ "${PID:-0}" -gt 0 ] 2>/dev/null; then
     for i in $(seq 1 90); do
-        kill -0 "$PID" 2>/dev/null || { echo "[mc-stop] el servidor terminó tras ${i} s"; exit 0; }
+        kill -0 "$PID" 2>/dev/null || { stamp "el servidor terminó tras ${i} s de espera: cierre completo en ${SECONDS} s"; exit 0; }
         sleep 1
     done
-    echo "[mc-stop] el servidor sigue vivo tras 90 s; systemd lo parará"
+    stamp "el servidor sigue vivo tras 90 s de espera; systemd lo parará (cierre de ${SECONDS} s)"
 fi
 exit 0
