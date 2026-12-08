@@ -1360,19 +1360,20 @@ def collect_stats(name, want=(), tps_command=""):
           "tps": None, "mspt": None, "rss": None, "cpu": None, "uptime": None, "props": props, "rcon_error": None}
     if state not in BUSY_STATES:
         return st
-    if state != "deactivating":
-        st["key"] = "starting"
+    st["key"] = "stopping" if state == "deactivating" else "starting"  # deactivating = se está cerrando (cuenta atrás de mc-stop.sh y apagado)
     ps = proc_stats(pid)
     if ps:
         st.update(rss=ps["rss"], cpu=ps["cpu"], uptime=ps["uptime"])
     try:
         host, port = server_host_port(name)
         pg = mc_ping(host, port)
-        st.update(key="on", online=pg["online"], version=pg["version"], motd=pg["motd"], names=pg["names"])
+        st.update(key="stopping" if state == "deactivating" else "on", online=pg["online"], version=pg["version"], motd=pg["motd"], names=pg["names"])
         if isinstance(pg.get("max"), int):
             st["max"] = pg["max"]
     except Exception:
         return st
+    if state == "deactivating":
+        return st  # cerrándose: no se abre RCON (TPS y lista de nombres no hacen falta)
     need_names = "playerlist" in want and (st["online"] or 0) > len(st["names"])
     need_tps = bool(want & {"tps", "mspt"})
     if need_names or need_tps:
@@ -1427,8 +1428,8 @@ DFIELDS = [  # id, etiqueta, activado, en línea
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━━━"
 DISCORD_DEFAULT = {
     "enabled": False, "mode": "bot", "channel_id": "", "interval": 60,
-    "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922",
-    "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...",
+    "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922", "color_stopping": "#e67e22",
+    "status_on": "🟢 Encendido", "status_off": "🔴 Apagado", "status_starting": "🟡 Iniciando...", "status_stopping": "🟠 Cerrando...",
     "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False, "playerlist_style": "columns", "playerlist_max": 40,
     "address_style": "block", "divider_scale": 100, "divider_px": {}, "uptime_style": "relative", "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
     "tps_command": "", "webhook_name": "", "webhook_avatar_mode": "server", "webhook_avatar": "",
@@ -1497,7 +1498,7 @@ def dsan(inp, base=None):
     if out["playerlist_style"] not in ("columns", "lines", "inline"):
         out["playerlist_style"] = "columns"
     out["channel_id"] = re.sub(r"\D", "", out["channel_id"])[:25]
-    for k in ("color_on", "color_off", "color_starting"):
+    for k in ("color_on", "color_off", "color_starting", "color_stopping"):
         if not re.match(r"^#[0-9a-fA-F]{6}$", out[k]):
             out[k] = DISCORD_DEFAULT[k]
     for k in ("thumbnail", "image", "webhook_avatar"):
@@ -1670,7 +1671,7 @@ def build_embed(name, cfg, st, icon=False, now=None):
     now = now or time.time()
     nxt = now + cfg["interval"]
     off = cfg["offline_text"] or "—"
-    on = st["key"] == "on"
+    on = st["key"] in ("on", "stopping")  # mientras se cierra aún hay datos del servidor
     closed = st["key"] == "off"
     p = st["props"]
     started = int(now - st["uptime"]) if st["uptime"] is not None else 0  # cuándo arrancó el proceso: Discord pinta la hora y el «hace X» solo
@@ -1915,7 +1916,7 @@ def discord_preview(name):
         st = collect_stats(name, {"playerlist", "tps", "mspt"}, cfg["tps_command"])
         _prev_cache[name] = (time.time(), st)
     force = (request.json or {}).get("as")
-    if force in ("off", "starting"):  # ver cómo quedaría con el servidor cerrado / iniciando
+    if force in ("off", "starting", "stopping"):  # ver cómo quedaría con el servidor cerrado / iniciando / cerrándose
         st = {**st, "key": force, "online": None, "names": [], "tps": None, "mspt": None, "rss": None, "cpu": None,
               "uptime": None, "version": None, "motd": None}
     has_icon = cfg["thumbnail_mode"] == "server" and server_icon(name) is not None and (st["key"] != "off" or cfg["closed_media"])

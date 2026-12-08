@@ -884,8 +884,8 @@ function dcMeasure(text) {  // ancho (px a 14 px) de cada carácter con la misma
 function dcCollect() {
   const v = id => $('#dc-' + id).value, c = id => $('#dc-' + id).checked;
   const cfg = {enabled: c('enabled'), mode: v('mode'), channel_id: v('channel_id'), interval: +v('interval') || 60,
-    title: v('title'), description: v('description'), color_on: v('color_on'), color_off: v('color_off'), color_starting: v('color_starting'),
-    status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'),
+    title: v('title'), description: v('description'), color_on: v('color_on'), color_off: v('color_off'), color_starting: v('color_starting'), color_stopping: v('color_stopping'),
+    status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'), status_stopping: v('status_stopping'),
     closed_text: v('closed_text'), closed_media: c('closed_media'), playerlist_style: v('playerlist_style'), playerlist_max: +v('playerlist_max') || 40,
     thumbnail_mode: v('thumbnail_mode'), thumbnail: v('thumbnail'), image: v('image'), footer: v('footer'), timestamp: c('timestamp'), address: v('address'),
     address_style: v('address_style'), uptime_style: v('uptime_style'), divider_scale: +v('divider_scale') || 100, divider_px: dcMeasure([...document.querySelectorAll('.dcf[data-id^=divider] .f-value')].map(i => i.value).join('')), offline_text: v('offline_text'), tps_command: v('tps_command'), webhook_name: v('webhook_name'), webhook_avatar_mode: v('webhook_avatar_mode'), webhook_avatar: v('webhook_avatar')};
@@ -984,8 +984,8 @@ async function tabDiscord() {
     <h4>Aspecto (servidor encendido)</h4>
     ${t('title', 'Título', c.title, '{server}')}
     <div class="prow"><label>Descripción</label><div class="f"><textarea id="dc-description" class="mini" style="max-width:420px">${esc(c.description)}</textarea></div></div>
-    ${col('color_on', 'Color (encendido)', c.color_on)}${col('color_starting', 'Color (iniciando)', c.color_starting)}${col('color_off', 'Color (apagado)', c.color_off)}
-    ${t('status_on', 'Texto «encendido»', c.status_on, '', 240)}${t('status_starting', 'Texto «iniciando»', c.status_starting, '', 240)}${t('status_off', 'Texto «apagado»', c.status_off, '', 240)}
+    ${col('color_on', 'Color (encendido)', c.color_on)}${col('color_starting', 'Color (iniciando)', c.color_starting)}${col('color_stopping', 'Color (cerrando)', c.color_stopping)}${col('color_off', 'Color (apagado)', c.color_off)}
+    ${t('status_on', 'Texto «encendido»', c.status_on, '', 240)}${t('status_starting', 'Texto «iniciando»', c.status_starting, '', 240)}${t('status_stopping', 'Texto «cerrando»<small>Sale mientras el servidor se cierra: la cuenta atrás de avisos y el apagado</small>', c.status_stopping, '', 240)}${t('status_off', 'Texto «apagado»', c.status_off, '', 240)}
     <div class="prow"><label>Miniatura<small>«Icono del servidor» sube el server-icon.png de la carpeta del servidor (64×64) y se actualiza solo si lo cambias.</small></label><div class="f"><select id="dc-thumbnail_mode"><option value="server" ${c.thumbnail_mode === 'server' ? 'selected' : ''}>Icono del servidor</option><option value="url" ${c.thumbnail_mode === 'url' ? 'selected' : ''}>URL de una imagen</option><option value="none" ${c.thumbnail_mode === 'none' ? 'selected' : ''}>Ninguna</option></select></div></div>
     ${t('thumbnail', 'URL de la miniatura<small>Solo si eliges «URL de una imagen»</small>', c.thumbnail, 'https://...')}${t('image', 'Imagen grande (URL)', c.image, 'https://...')}
     ${t('footer', 'Pie<small>Aquí no funcionan {updated} ni {next_update} (Discord no pinta ahí las horas dinámicas): usa {updated_text}</small>', c.footer, 'MC Panel')}${ck('timestamp', 'Mostrar hora de la actualización', c.timestamp)}
@@ -1006,7 +1006,7 @@ async function tabDiscord() {
     <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>
   </div>
   <div class="rr dcpv"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4>
-    <div class="dcview mut">Ver como: <a class="on" data-v="" onclick="dcSetView('')">estado actual</a> · <a data-v="off" onclick="dcSetView('off')">cerrado</a> · <a data-v="starting" onclick="dcSetView('starting')">iniciando</a></div>
+    <div class="dcview mut">Ver como: <a class="on" data-v="" onclick="dcSetView('')">estado actual</a> · <a data-v="off" onclick="dcSetView('off')">cerrado</a> · <a data-v="starting" onclick="dcSetView('starting')">iniciando</a> · <a data-v="stopping" onclick="dcSetView('stopping')">cerrando</a></div>
     <div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div>
   <div class="rr dcvc"><h4 style="margin-top:0">Variables para los textos</h4>
     <p class="mut" style="margin:0 0 6px;font-size:12px">Haz clic en una variable para insertarla donde tengas el cursor (título, descripción, pie, texto cerrado o valor de un campo personalizado).</p>
