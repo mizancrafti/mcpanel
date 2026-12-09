@@ -8,6 +8,7 @@
 # Variables opcionales (se pueden poner en la unidad con Environment=):
 #   MC_ROOT (/srv/minecraft), MC_UNIT (<carpeta>.service), MC_TAG ([server]), MC_RCON (ruta de mc-rcon),
 #   MC_MSG_30 / MC_MSG_10 / MC_MSG_5 / MC_MSG_CLOSE: textos de los avisos (admiten códigos de color §).
+#   MC_SKIP_EMPTY=0: hacer siempre la cuenta atrás (por defecto se omite si no hay nadie conectado).
 
 TEST=0
 if [ "$1" = "--test" ]; then TEST=1; shift; fi
@@ -98,14 +99,29 @@ MSG_10="${MC_MSG_10:-§cReiniciando en 10 segundos...}"
 MSG_5="${MC_MSG_5:-§cReiniciando en 5 segundos...}"
 MSG_CLOSE="${MC_MSG_CLOSE:-§aCerrando servidor...}"
 
-say "$MSG_30"
-sleep $((20 * S))
-say "$MSG_10"
-sleep $((5 * S))
-say "$MSG_5"
-sleep $((5 * S))
-say "$MSG_CLOSE"
-stamp "cuenta atrás terminada: enviando save-all"
+# Sin jugadores conectados no hay a quién avisar: se omite la cuenta atrás y se cierra enseguida.
+# Si RCON no contesta o no se entiende la respuesta, se hace la cuenta atrás de siempre. MC_SKIP_EMPTY=0 la mantiene siempre.
+empty() {
+    [ "${MC_SKIP_EMPTY:-1}" = "1" ] || return 1
+    local out n
+    out="$(MCRCON_TIMEOUT=4 "$RCON" -H "$HOST" -P "$PORT" -p "$PASS" "list" 2>/dev/null)" || return 1
+    n="$(printf '%s' "$out" | sed -n 's/.*There are \([0-9][0-9]*\).*/\1/p' | head -n1)"
+    [ "$n" = "0" ]
+}
+
+if empty; then
+    stamp "no hay jugadores conectados: se omite la cuenta atrás"
+    plog "$TAG Sin jugadores conectados: cerrando sin cuenta atrás..."
+else
+    say "$MSG_30"
+    sleep $((20 * S))
+    say "$MSG_10"
+    sleep $((5 * S))
+    say "$MSG_5"
+    sleep $((5 * S))
+    say "$MSG_CLOSE"
+    stamp "cuenta atrás terminada: enviando save-all"
+fi
 RC_TO=60 rc "save-all"   # guardar el mundo puede tardar
 stamp "save-all terminado: enviando stop"
 rc "stop"
