@@ -1045,8 +1045,13 @@ def mods(name):
             if len(nid) >= 3 and len(nid) > best and (ns == nid or ns.startswith(nid) or (len(ns) >= 4 and nid.startswith(ns))):
                 hit, best = m, len(nid)
         (hit["configs"] if hit else others).extend(files)
-    return jsonify(mods=[m for m in found if m["configs"]], without=[m["name"] for m in found if not m["configs"]],
-                   others=others)
+    # todo por orden alfabético (sin distinguir mayúsculas): mods, archivos de cada mod, «otros» y mods sin config
+    cfgkey = lambda p: p.replace("config/", "", 1).lower()
+    for m in found:
+        m["configs"].sort(key=cfgkey)
+    return jsonify(mods=sorted((m for m in found if m["configs"]), key=lambda m: (m["name"].lower(), m["id"])),
+                   without=sorted((m["name"] for m in found if not m["configs"]), key=str.lower),
+                   others=sorted(others, key=cfgkey))
 
 
 # ================================================================ páginas / sistema / servidores
