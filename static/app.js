@@ -14,7 +14,7 @@ const JSONX = ['json', 'json5', 'jsonc'];
 const SLUG = {console:'consola', logs:'logs', crashes:'crashes', files:'archivos', props:'propiedades', mods:'mods', players:'jugadores', discord:'discord', fake:'cerrado'};
 const TAB_OF = Object.fromEntries(Object.entries(SLUG).map(([k, v]) => [v, k]));
 const ic = (n, cls = '') => `<svg class="ic ${cls}"><use href="#i-${n}"/></svg>`;
-const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', discord:'Status Discord', fake:'Servidor cerrado'};
+const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', backups:'Backups', discord:'Status Discord', fake:'Servidor cerrado'};
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
@@ -92,7 +92,7 @@ function render() {
     <div class="bar tabs">${Object.entries(TABS).map(([k, v]) => `<button class="${k===tab?'on':''}" onclick="setTab('${k}')">${v}</button>`).join('')}</div>
     <div id="tab"></div>`;
   api(`/api/servers/${cur}/info`).then(i => $('#info').textContent = `puerto ${i.port || '?'} · ${i.players || 'sin RCON / apagado'}`).catch(e => $('#info').textContent = e.message);
-  ({console:tabConsole, logs:tabLogs, crashes:tabCrashes, files:tabFiles, props:tabProps, mods:tabMods, players:tabPlayers, discord:tabDiscord, fake:tabFake})[tab]()
+  ({console:tabConsole, logs:tabLogs, crashes:tabCrashes, files:tabFiles, props:tabProps, mods:tabMods, players:tabPlayers, backups:tabBackups, discord:tabDiscord, fake:tabFake})[tab]()
     .catch?.(e => $('#tab').innerHTML = `<p class="err">${esc(e.message)}</p>`);
 }
 async function killIt() {
@@ -821,6 +821,125 @@ async function showPlayer(u, nm) {
       <p class="mut" style="margin:8px 0">Se borra su inventario, ender chest, posición, vida y nivel: al entrar de nuevo empezará de cero. Solo se puede si no está conectado. Los archivos van a la papelera del servidor (<code>.panel-trash/jugadores/</code>); para recuperarlos, devuélvelos a su sitio con el servidor apagado.</p>
       <div class="bar"><label class="mut"><input type="checkbox" id="pd-stats" checked> estadísticas</label><label class="mut"><input type="checkbox" id="pd-adv" checked> logros</label>
       <button type="button" class="red" data-u="${esc(u)}" data-n="${esc(nm || '')}" onclick="delPlayer(this.dataset.u, this.dataset.n)">Borrar datos</button></div></details>`;
+}
+
+
+// ---------- Backups (mod Simple Backups): lista, previsualizar sin extraer, revertir
+const bkSize = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+const bkDate = ts => new Date(ts * 1000).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+let bkList = [], bkCur = null, bkT = null;
+async function tabBackups() {
+  clearTimeout(bkT);
+  const d = await api(`/api/servers/${cur}/backups`);
+  bkList = d.backups;
+  $('#tab').innerHTML = `<p><b>${d.backups.length}</b> backup${d.backups.length === 1 ? '' : 's'} · <b>${bkSize(d.total)}</b> en total${d.free != null ? ` · ${bkSize(d.free)} libres en el disco` : ''}
+      <span class="mut">· carpetas: ${d.dirs.map(x => '<code>' + esc(x) + '</code>').join(', ')} · mundo actual: <code>${esc(d.level)}</code></span></p>
+    <div id="bk-restore"></div>
+    ${d.backups.length ? `<table class="tbl"><tr><th>Fecha</th><th>Nombre</th><th>Tipo</th><th>Peso</th><th></th></tr>${d.backups.map((b, i) => `<tr${bkCur === b.id ? ' class="sel"' : ''}>
+        <td>${esc(bkDate(b.ts))}</td><td title="${esc(b.id)}">${esc(b.name)}</td><td class="mut">${b.kind === 'dir' ? 'carpeta' : esc(b.name.split('.').slice(1).join('.') || 'archivo')}</td><td>${bkSize(b.size)}</td>
+        <td><a onclick="bkPreview(${i})">Previsualizar</a> · <a onclick="bkRestoreAsk(${i})">Revertir</a></td></tr>`).join('')}</table>`
+      : '<p class="mut">No hay backups. El mod los deja en <code>simplebackups/</code> dentro de la carpeta del servidor (zips con la carpeta del mundo).</p>'}
+    <div id="bk-pv"></div>`;
+  if (d.restoring && ['starting', 'extracting', 'swapping'].includes(d.restoring.state)) bkPoll();
+  else if (d.restoring && d.restoring.state !== 'idle') bkShowStatus(d.restoring);
+}
+function bkShowStatus(st) {
+  const el = $('#bk-restore'); if (!el) return;
+  const run = ['starting', 'extracting', 'swapping'].includes(st.state), pct = st.total ? Math.round(100 * st.done / st.total) : 0;
+  el.innerHTML = `<div class="bpbox" style="margin:8px 0">${st.state === 'error' ? '<span class="err">Error al revertir: ' + esc(st.msg) + '</span>' : `<b>${run ? 'Revirtiendo...' : 'Revertido'}</b> ${esc(st.msg)}`}
+    ${run ? `<div style="background:#2a2f36;height:8px;border-radius:4px;margin-top:6px"><div style="background:#4aa3ff;height:8px;border-radius:4px;width:${pct}%"></div></div><span class="mut">${bkSize(st.done)} de ${bkSize(st.total)}</span>` : ''}</div>`;
+}
+async function bkPoll() {
+  clearTimeout(bkT);
+  try {
+    const st = await api(`/api/servers/${cur}/backups/restore`); bkShowStatus(st);
+    if (['starting', 'extracting', 'swapping'].includes(st.state)) bkT = setTimeout(bkPoll, 800);
+  } catch (e) { /* se reintenta al volver a la pestaña */ }
+}
+async function bkRestoreAsk(i) {
+  const b = bkList[i];
+  let pv; try { pv = await api(`/api/servers/${cur}/backups/preview?f=${encodeURIComponent(b.id)}`); } catch (e) { alert(e.message); return; }
+  const full = confirm(`Revertir el servidor «${cur}» al backup del ${bkDate(b.ts)} (${b.name})?\n\nSe sustituye TODO el mundo (${bkSize(pv.world_size)}): lo que se haya hecho después se pierde. El mundo actual no se borra: va a .panel-trash/mundos/ por si quieres recuperarlo.\n\nAceptar = mundo completo.\nCancelar = te pregunto si quieres restaurar solo los jugadores.`);
+  let mode = 'world';
+  if (!full) { if (!confirm('¿Restaurar SOLO los datos de jugadores (inventarios, ender chest, estadísticas y logros) de ese backup, sin tocar el mundo?')) return; mode = 'players'; }
+  try { await api(`/api/servers/${cur}/backups/restore`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({f: b.id, mode})}); bkPoll(); }
+  catch (e) { alert(e.message); }
+}
+async function bkPreview(i) {
+  const b = bkList[i]; bkCur = b.id;
+  const box = $('#bk-pv'); box.innerHTML = '<p class="mut">Leyendo el backup...</p>';
+  try {
+    const p = await api(`/api/servers/${cur}/backups/preview?f=${encodeURIComponent(b.id)}`), l = p.level || {};
+    const gm = ['Supervivencia', 'Creativo', 'Aventura', 'Espectador'][l.gamemode] ?? '?', df = ['Pacífico', 'Fácil', 'Normal', 'Difícil'][l.difficulty] ?? '?';
+    const day = l.game_time != null ? Math.floor(l.game_time / 24000) : null, tod = l.day_time != null ? l.day_time % 24000 : null;
+    box.innerHTML = `<div class="bpbox"><b>${esc(b.name)}</b> <span class="mut">${bkDate(b.ts)} · ${bkSize(b.size)} comprimido · ${bkSize(p.world_size)} · ${p.world_files} archivos</span>
+      ${l.error ? `<p class="err">${esc(l.error)}</p>` : `<p style="margin:8px 0">${esc(l.level_name ?? '')} · versión ${esc(l.version ?? '?')} · ${gm} · ${df}${l.hardcore ? ' · hardcore' : ''}
+        ${day != null ? ` · día ${day}${tod != null ? ' (' + String(Math.floor(((tod / 1000) + 6) % 24)).padStart(2, '0') + ':' + String(Math.floor((tod % 1000) * 0.06)).padStart(2, '0') + ')' : ''}` : ''}
+        ${l.spawn && l.spawn[0] != null ? ` · spawn ${l.spawn.join(', ')}` : ''}${l.seed != null ? ` · semilla ${esc(String(l.seed))}` : ''}
+        ${l.last_played ? `<br><span class="mut">Última vez jugado: ${new Date(l.last_played).toLocaleString()}</span>` : ''}</p>`}
+      <b>Jugadores en este backup</b> ${p.players.length ? p.players.map(u => `<a data-u="${esc(u.uuid)}" onclick="bkPlayer(${i}, this.dataset.u, this.textContent)" style="margin-right:10px">${esc(u.name)}</a>`).join('') : '<span class="mut">ninguno</span>'}
+      <div id="bk-pl"></div>
+      <div style="margin-top:10px">${p.has_map ? `<button type="button" onclick="bkMap(${i})">Ver mapa del mundo</button> <span class="mut">vista desde arriba alrededor del spawn, sin extraer nada</span>` : '<span class="mut">Sin mapa: no encuentro regiones del overworld en el backup.</span>'}</div>
+      <div id="bk-map"></div></div>`;
+    box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+async function bkPlayer(i, u, nm) {
+  const box = $('#bk-pl'); box.innerHTML = '<p class="mut">Cargando...</p>';
+  try {
+    const p = await api(`/api/servers/${cur}/backups/player?f=${encodeURIComponent(bkList[i].id)}&u=${u}`);
+    box.innerHTML = `<p style="margin:8px 0"><b>${esc(nm)}</b> en este backup · Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
+      <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
+      <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}<b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}`;
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+// color medio de un bloque a partir de su textura (la de arriba si la tiene)
+const bkCol = new Map();
+function bkBlockColor(name) {
+  if (bkCol.has(name)) return bkCol.get(name);
+  const [ns, nm] = name.includes(':') ? name.split(':') : ['minecraft', name];
+  const fixed = {water: [63, 118, 228], lava: [220, 90, 20], air: null, cave_air: null, void_air: null};
+  const t = (async () => {
+    if (nm in fixed) return fixed[nm];
+    const tint = /^(grass_block|short_grass|tall_grass|fern|large_fern)$/.test(nm) ? [124, 189, 107] : /leaves$/.test(nm) && !/(cherry|azalea)/.test(nm) ? [72, 181, 24] : null;
+    for (const path of [`block/${nm}_top`, `block/${nm}`, `block/${nm}_side`, `block/${nm}_front`, `block/${nm.replace(/_(stairs|slab|wall|fence|fence_gate|button|pressure_plate)$/, '')}`, `block/${nm.replace(/_(stairs|slab|wall|fence|fence_gate|button|pressure_plate)$/, '')}_planks`]) {
+      const im = await new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = `/api/tex/${encodeURIComponent(cur)}/${encodeURIComponent(ns)}/${path}.png`; });
+      if (!im) continue;
+      const c = document.createElement('canvas'); c.width = im.width; c.height = Math.min(im.height, im.width); const g = c.getContext('2d'); g.drawImage(im, 0, 0);
+      const px = g.getImageData(0, 0, c.width, c.height).data; let r = 0, gg = 0, b = 0, n = 0;
+      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 128) { r += px[i]; gg += px[i + 1]; b += px[i + 2]; n++; }
+      if (!n) continue;
+      let col = [r / n, gg / n, b / n]; if (tint) col = col.map((x, k) => x * tint[k] / 255);
+      return col;
+    }
+    return [128, 128, 128];
+  })();
+  bkCol.set(name, t); return t;
+}
+async function bkMap(i, cx, cz) {
+  const box = $('#bk-map'); box.innerHTML = '<p class="mut">Leyendo las regiones y dibujando el mapa (puede tardar unos segundos)...</p>';
+  try {
+    const q = cx != null ? `&cx=${cx}&cz=${cz}` : '';
+    const m = await api(`/api/servers/${cur}/backups/map?f=${encodeURIComponent(bkList[i].id)}&r=8${q}`);
+    const dec = b64 => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k); return u.buffer; };
+    const blocks = new Uint16Array(dec(m.blocks)), hts = new Int16Array(dec(m.heights)), W = m.w;
+    const cols = await Promise.all(m.palette.map(n => n ? bkBlockColor(n) : null));
+    const cv = document.createElement('canvas'); cv.width = cv.height = W; const g = cv.getContext('2d'), img = g.createImageData(W, W);
+    for (let z = 0; z < W; z++) for (let x = 0; x < W; x++) {
+      const o = z * W + x, c = cols[blocks[o]], q4 = o * 4;
+      if (!c) { img.data[q4] = img.data[q4 + 1] = img.data[q4 + 2] = 24; img.data[q4 + 3] = 255; continue; }
+      const north = z > 0 && blocks[o - W] ? hts[o - W] : hts[o], sh = Math.max(0.65, Math.min(1.25, 1 + (hts[o] - north) * 0.07));  // sombreado como en los mapas del juego
+      img.data[q4] = Math.min(255, c[0] * sh); img.data[q4 + 1] = Math.min(255, c[1] * sh); img.data[q4 + 2] = Math.min(255, c[2] * sh); img.data[q4 + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    const zoom = Math.max(1, Math.floor(Math.min(720, $('#tab').clientWidth - 40) / W));
+    box.innerHTML = `<p class="mut" style="margin:8px 0">${m.chunks} chunks · x ${m.x0} a ${m.x0 + W}, z ${m.z0} a ${m.z0 + W} · centrado en ${m.spawn.join(', ')} (spawn) · pasa el ratón para ver las coordenadas · clic para centrar el mapa ahí</p>
+      <canvas id="bk-cv" width="${W}" height="${W}" style="width:${W * zoom}px;height:${W * zoom}px;image-rendering:pixelated;border:1px solid #333;cursor:crosshair"></canvas><div id="bk-xy" class="mut"></div>`;
+    const dst = $('#bk-cv'); dst.getContext('2d').drawImage(cv, 0, 0);
+    const pos = e => { const r = dst.getBoundingClientRect(); return [m.x0 + Math.floor((e.clientX - r.left) / r.width * W), m.z0 + Math.floor((e.clientY - r.top) / r.height * W)]; };
+    dst.onmousemove = e => { const [x, z] = pos(e), o = (z - m.z0) * W + (x - m.x0); $('#bk-xy').textContent = `x ${x}, z ${z}` + (blocks[o] ? ` · ${m.palette[blocks[o]].replace('minecraft:', '')} (y ${hts[o]})` : ' · sin generar'); };
+    dst.onclick = e => { const [x, z] = pos(e); bkMap(i, x, z); };
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 
 // ---------- servidor «cerrado»

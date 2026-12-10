@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Panel web para gestionar servidores de Minecraft (systemd + RCON). Sin login."""
+import array
 import base64
 import hashlib
 import ipaddress
@@ -12,6 +13,7 @@ import signal
 import shutil
 import socket
 import struct
+import tarfile
 import subprocess
 import threading
 import urllib.error
@@ -19,6 +21,7 @@ import urllib.request
 from collections import defaultdict
 import time
 import zipfile
+import zlib
 from pathlib import Path
 from uuid import UUID as _UUID
 
@@ -584,10 +587,11 @@ def nbt_parse(raw: bytes):
                     return d
                 k = string()
                 d[k] = payload(tt)
-        if t == 11:
-            return [rd("i") for _ in range(rd("i"))]
-        if t == 12:
-            return [rd("q") for _ in range(rd("i"))]
+        if t in (11, 12):  # int[] / long[] de golpe: los chunks traen miles
+            n, w = rd("i"), (4 if t == 11 else 8)
+            v = list(struct.unpack_from(">%d%s" % (n, "i" if t == 11 else "q"), data, pos))
+            pos += n * w
+            return v
         raise ValueError(f"tag NBT {t}")
 
     t = rd("B")
@@ -692,6 +696,12 @@ def bp_storage(name):
     return idx
 
 
+def player_summary(n):
+    return dict(inventory=norm_items(n.get("Inventory")), ender=norm_items(n.get("EnderItems")),
+                health=n.get("Health"), food=n.get("foodLevel"), xp=n.get("XpLevel"),
+                pos=[round(x, 1) for x in n.get("Pos", [])], dimension=n.get("Dimension"))
+
+
 def player_dirs(name):
     d = server_dir(name)
     world = read_props(d).get("level-name", "world")
@@ -733,14 +743,7 @@ def player(name, uuid):
                 b["found"] = c is not None
                 if c is not None:
                     b["items"] = len((c.get("inventory") or {}).get("Items") or [])
-            return jsonify(
-                backpacks=bps,
-                mtime=int(f.stat().st_mtime),
-                inventory=norm_items(n.get("Inventory")),
-                ender=norm_items(n.get("EnderItems")),
-                health=n.get("Health"), food=n.get("foodLevel"), xp=n.get("XpLevel"),
-                pos=[round(x, 1) for x in n.get("Pos", [])], dimension=n.get("Dimension"),
-            )
+            return jsonify(backpacks=bps, mtime=int(f.stat().st_mtime), **player_summary(n))
     abort(404, "sin datos de jugador")
 
 
@@ -813,6 +816,477 @@ def player_delete(name, uuid):
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
     return jsonify(ok=True, deleted=[rel for _, rel in found], trash=str(trash.relative_to(d)))
+
+
+# ================================================================ backups (mod Simple Backups y parecidos)
+# Lista los backups (cuántos hay, cuánto pesan), deja previsualizar uno SIN extraerlo (datos del mundo, inventarios de los
+# jugadores y un mapa cenital) y revertir a él. El mod guarda zips con la carpeta del mundo en <servidor>/simplebackups
+# (en 1.21+ dentro de una subcarpeta con el nombre del mundo). También vale una carpeta con un mundo o un tar(.gz).
+BACKUP_DIRS_DEFAULT = ["simplebackups", "backups", "backup"]
+ARCHIVE_RE = re.compile(r"\.(zip|tar|tar\.gz|tgz|tar\.xz|tar\.bz2)$", re.I)
+BACKUP_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[_T. -](\d{2})[-.:h](\d{2})[-.:m](\d{2})")
+MAX_MEMBER = 512 * 1024 * 1024  # lo máximo que se lee a memoria de un backup (una región .mca suele pesar < 30 MB)
+_dsize, RESTORES = {}, {}
+
+
+def dir_size(p):
+    c = _dsize.get(str(p))
+    if c and time.time() - c[0] < 60:
+        return c[1]
+    tot, stack = 0, [str(p)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        stack.append(e.path)
+                    elif e.is_file(follow_symlinks=False):
+                        tot += e.stat().st_size
+        except OSError:
+            continue
+    _dsize[str(p)] = (time.time(), tot)
+    return tot
+
+
+def backup_dirs():
+    return [x for x in CFG.get("backup_dirs", BACKUP_DIRS_DEFAULT) if isinstance(x, str) and x and not x.startswith("/") and ".." not in x.split("/")]
+
+
+def list_backups(name):
+    d = server_dir(name).resolve()
+    out, seen = [], set()
+
+    def add(p, kind):
+        rp = p.resolve()
+        if rp in seen:
+            return
+        seen.add(rp)
+        st = p.stat()
+        ts = st.st_mtime
+        m = BACKUP_DATE_RE.search(p.name)
+        if m:
+            try:
+                ts = time.mktime(tuple(int(x) for x in m.groups()) + (0, 0, -1))
+            except (ValueError, OverflowError):
+                pass
+        out.append({"id": rp.relative_to(d).as_posix(), "name": p.name, "kind": kind,
+                    "size": dir_size(p) if kind == "dir" else st.st_size, "ts": int(ts), "mtime": int(st.st_mtime)})
+
+    for bd in backup_dirs():
+        base = d / bd
+        if not base.is_dir() or not base.resolve().is_relative_to(d):
+            continue
+        for e in sorted(base.iterdir()):
+            try:
+                if e.is_file() and ARCHIVE_RE.search(e.name):
+                    add(e, "archive")
+                elif e.is_dir():
+                    if (e / "level.dat").is_file():
+                        add(e, "dir")
+                    else:  # simplebackups/<mundo>/<fecha>.zip
+                        for s2 in sorted(e.iterdir()):
+                            if s2.is_file() and ARCHIVE_RE.search(s2.name):
+                                add(s2, "archive")
+                            elif s2.is_dir() and (s2 / "level.dat").is_file():
+                                add(s2, "dir")
+            except OSError:
+                continue
+    out.sort(key=lambda b: -b["ts"])
+    return out
+
+
+def find_backup(name, bid):
+    for b in list_backups(name):
+        if b["id"] == bid:
+            return b
+    abort(404, "ese backup ya no existe")
+
+
+def clean_rel(n):
+    n = n.replace("\\", "/").lstrip("/")
+    while n.startswith("./"):
+        n = n[2:]
+    return n if n and ".." not in n.split("/") else None
+
+
+class BackupSrc:
+    """Un backup (carpeta, zip o tar) que se lee sin extraerlo. Las rutas son relativas a su raíz."""
+
+    def __init__(self, path):
+        self.path, self.z, self.t, self._files = path, None, None, None
+        if path.is_dir():
+            self.kind = "dir"
+        elif path.name.lower().endswith(".zip"):
+            self.kind, self.z = "zip", zipfile.ZipFile(path)
+        else:
+            self.kind, self.t = "tar", tarfile.open(path)
+
+    def close(self):
+        for x in (self.z, self.t):
+            if x:
+                x.close()
+
+    def files(self):
+        if self._files is None:
+            f = {}
+            if self.kind == "dir":
+                for root, _, names in os.walk(self.path):
+                    for n in names:
+                        fp = Path(root) / n
+                        if fp.is_file() and not fp.is_symlink():
+                            f[fp.relative_to(self.path).as_posix()] = fp.stat().st_size
+            elif self.kind == "zip":
+                for i in self.z.infolist():
+                    r = clean_rel(i.filename)
+                    if r and not i.is_dir():
+                        f[r] = i.file_size
+            else:
+                self._tm = {}
+                for m in self.t.getmembers():
+                    r = clean_rel(m.name)
+                    if r and m.isfile():
+                        f[r] = m.size
+                        self._tm[r] = m
+            self._files = f
+        return self._files
+
+    def open(self, rel):
+        self.files()
+        if rel not in self._files:
+            raise FileNotFoundError(rel)
+        if self.kind == "dir":
+            return open(self.path / rel, "rb")
+        if self.kind == "zip":
+            for cand in (rel, "./" + rel):
+                try:
+                    return self.z.open(cand)
+                except KeyError:
+                    continue
+            raise FileNotFoundError(rel)
+        return self.t.extractfile(self._tm[rel])
+
+    def read(self, rel):
+        if self.files().get(rel, 0) > MAX_MEMBER:
+            raise ValueError(f"{rel} es demasiado grande para previsualizarlo")
+        with self.open(rel) as fh:
+            return fh.read()
+
+    def world_prefix(self):
+        """Carpeta del mundo dentro del backup ('' si level.dat está en la raíz): el level.dat con la ruta más corta."""
+        c = [r for r in self.files() if r == "level.dat" or r.endswith("/level.dat")]
+        if not c:
+            return None
+        return min(c, key=lambda r: (r.count("/"), r))[:-len("level.dat")]
+
+
+def open_backup(name, bid):
+    b = find_backup(name, bid)
+    try:
+        src = BackupSrc(server_dir(name) / b["id"])
+        pre = src.world_prefix()
+    except Exception as e:
+        abort(400, f"no puedo abrir el backup: {e}")
+    if pre is None:
+        src.close()
+        abort(400, "ese backup no contiene un mundo (no hay level.dat)")
+    return b, src, pre
+
+
+@app.get("/api/servers/<name>/backups")
+def backups(name):
+    d = server_dir(name)
+    lst = list_backups(name)
+    try:
+        free = shutil.disk_usage(d).free
+    except OSError:
+        free = None
+    return jsonify(backups=lst, total=sum(b["size"] for b in lst), free=free, dirs=backup_dirs(), level=read_props(d).get("level-name", "world"),
+                   restoring=RESTORES.get(name))
+
+
+def level_info(src, pre):
+    n = nbt_parse(src.read(pre + "level.dat"))
+    dta = n.get("Data", n)
+    sp = dta.get("spawn")
+    spawn = sp["pos"] if isinstance(sp, dict) and isinstance(sp.get("pos"), list) else [dta.get("SpawnX"), dta.get("SpawnY"), dta.get("SpawnZ")]
+    seed = dta.get("RandomSeed")
+    if seed is None and isinstance(dta.get("WorldGenSettings"), dict):
+        seed = dta["WorldGenSettings"].get("seed")
+    return {"level_name": dta.get("LevelName"), "version": (dta.get("Version") or {}).get("Name"), "gamemode": dta.get("GameType"),
+            "difficulty": dta.get("Difficulty"), "hardcore": bool(dta.get("hardcore")), "game_time": dta.get("Time"), "day_time": dta.get("DayTime"),
+            "last_played": dta.get("LastPlayed"), "spawn": spawn, "seed": seed}
+
+
+def backup_players(src, pre, name):
+    names = {}
+    try:
+        for e in json.loads((server_dir(name) / "usercache.json").read_text(encoding="utf-8")):
+            names[e["uuid"].lower()] = e["name"]
+    except Exception:
+        pass
+    out = {}
+    for rel in src.files():
+        for sub in ("playerdata/", "players/data/"):
+            if rel.startswith(pre + sub) and rel.endswith(".dat") and "/" not in rel[len(pre + sub):]:
+                u = rel[len(pre + sub):-4].lower()
+                out[u] = {"uuid": u, "name": names.get(u, u)}
+    return sorted(out.values(), key=lambda x: x["name"].lower())
+
+
+@app.get("/api/servers/<name>/backups/preview")
+def backup_preview(name):
+    b, src, pre = open_backup(name, request.args.get("f", ""))
+    try:
+        files = src.files()
+        wf = [r for r in files if r.startswith(pre)]
+        info = {}
+        try:
+            info = level_info(src, pre)
+        except Exception as e:
+            info = {"error": f"no puedo leer level.dat: {e}"}
+        return jsonify(backup=b, level=info, players=backup_players(src, pre, name), world_files=len(wf),
+                       world_size=sum(files[r] for r in wf), prefix=pre, has_map=bool(region_files(files, pre)))
+    finally:
+        src.close()
+
+
+@app.get("/api/servers/<name>/backups/player")
+def backup_player(name):
+    u = request.args.get("u", "").lower()
+    if not UUID_RE.match(u):
+        abort(400)
+    b, src, pre = open_backup(name, request.args.get("f", ""))
+    try:
+        for sub in ("playerdata/", "players/data/"):
+            if (pre + sub + u + ".dat") in src.files():
+                return jsonify(**player_summary(nbt_parse(src.read(pre + sub + u + ".dat"))), mtime=b["ts"], backpacks=[])
+        abort(404, "ese jugador no está en el backup")
+    finally:
+        src.close()
+
+
+MAP_SKIP = ("dim-1", "dim1", "nether", "the_end", "/end", "entities", "poi")
+
+
+def region_files(files, pre):
+    """{(rx, rz): ruta} de las regiones del overworld del backup."""
+    pat = re.compile(r"^(.*)region/r\.(-?\d+)\.(-?\d+)\.mca$")
+    groups = defaultdict(dict)
+    for rel in files:
+        m = pat.match(rel)
+        if m and rel.startswith(pre) and not any(x in rel.lower() for x in MAP_SKIP):
+            groups[m.group(1)][(int(m.group(2)), int(m.group(3)))] = rel
+    return min(groups.values(), key=lambda g: len(next(iter(g.values()))), default={}) if groups else {}
+
+
+def read_chunk(reg, cx, cz):
+    off = struct.unpack_from(">I", reg, (((cz & 31) << 5) | (cx & 31)) * 4)[0]
+    if not off:
+        return None
+    start = (off >> 8) * 4096
+    length, comp = struct.unpack_from(">IB", reg, start)
+    raw = reg[start + 5:start + 4 + length]
+    if comp == 2:
+        raw = zlib.decompress(raw)
+    elif comp == 1:
+        raw = gzip.decompress(raw)
+    elif comp != 3:
+        return None
+    return nbt_parse(raw)
+
+
+def unpack_bits(data, bits, count):
+    """Índices empaquetados sin cruzar de un long a otro (1.16+)."""
+    per, mask, out = 64 // bits, (1 << bits) - 1, []
+    for w in data:
+        w &= 0xFFFFFFFFFFFFFFFF
+        for k in range(per):
+            out.append((w >> (k * bits)) & mask)
+            if len(out) >= count:
+                return out
+    return out
+
+
+def chunk_surface(ch):
+    """Para cada columna (z*16+x) del chunk: (nombre del bloque de la superficie, y). Solo formato 1.18+."""
+    secs, hm = ch.get("sections"), (ch.get("Heightmaps") or {}).get("WORLD_SURFACE")
+    if not secs or not hm:
+        return None
+    ys = [s["Y"] for s in secs if isinstance(s.get("Y"), int) and s.get("block_states")]
+    if not ys:
+        return None
+    miny = min(ys) * 16
+    # bits por altura: salen del tamaño del mapa de alturas (256 valores, sin cruzar de un long a otro)
+    bits = next((b for b in range(4, 17) if -(-256 // (64 // b)) == len(hm)), None)
+    if bits is None:
+        return None
+    heights = unpack_bits(hm, bits, 256)
+    by, cache, out = {s["Y"]: s for s in secs if isinstance(s.get("Y"), int)}, {}, []
+    for i in range(256):
+        y = miny + heights[i] - 1
+        sec = by.get(y >> 4)
+        bs = (sec or {}).get("block_states") or {}
+        pal = bs.get("palette") or []
+        if not pal or heights[i] == 0:
+            out.append((None, y))
+            continue
+        if len(pal) == 1:
+            out.append((pal[0].get("Name"), y))
+            continue
+        k = y >> 4
+        if k not in cache:
+            cache[k] = unpack_bits(bs.get("data") or [], max(4, (len(pal) - 1).bit_length()), 4096)
+        idx = cache[k]
+        j = ((y & 15) * 16 + (i // 16)) * 16 + (i % 16)
+        out.append((pal[idx[j]].get("Name") if j < len(idx) and idx[j] < len(pal) else None, y))
+    return out
+
+
+@app.get("/api/servers/<name>/backups/map")
+def backup_map(name):
+    """Mapa cenital (un píxel por bloque) alrededor del spawn: por columna el bloque de la superficie y su altura."""
+    try:
+        r = max(1, min(int(request.args.get("r", 6)), 12))
+    except ValueError:
+        abort(400)
+    b, src, pre = open_backup(name, request.args.get("f", ""))
+    try:
+        files = src.files()
+        regs = region_files(files, pre)
+        if not regs:
+            abort(404, "ese backup no tiene regiones del overworld")
+        try:
+            sx, sz = (level_info(src, pre)["spawn"] or [0, 0, 0])[0::2]
+            sx, sz = int(sx), int(sz)
+        except Exception:
+            (rx0, rz0) = next(iter(regs))
+            sx, sz = rx0 * 512 + 256, rz0 * 512 + 256
+        if "cx" in request.args and "cz" in request.args:
+            sx, sz = int(request.args["cx"]), int(request.args["cz"])
+        ccx, ccz = sx >> 4, sz >> 4
+        c0x, c0z, n = ccx - r, ccz - r, 2 * r
+        W = n * 16
+        pal, pidx = [""], {"": 0}
+        blocks, hts = array.array("H", [0]) * (W * W), array.array("h", [0]) * (W * W)
+        loaded, found, t0 = {}, 0, time.time()
+        for dz in range(n):
+            for dx in range(n):
+                cx, cz = c0x + dx, c0z + dz
+                key = (cx >> 5, cz >> 5)
+                if key not in regs:
+                    continue
+                if key not in loaded:
+                    loaded[key] = src.read(regs[key])
+                try:
+                    col = chunk_surface(read_chunk(loaded[key], cx, cz) or {})
+                except Exception:
+                    col = None
+                if not col:
+                    continue
+                found += 1
+                for i, (bn, y) in enumerate(col):
+                    if bn is None:
+                        continue
+                    if bn not in pidx:
+                        pidx[bn] = len(pal)
+                        pal.append(bn)
+                    o = (dz * 16 + i // 16) * W + dx * 16 + i % 16
+                    blocks[o], hts[o] = pidx[bn], y
+            if time.time() - t0 > 60:
+                break
+        if not found:
+            abort(404, "no hay chunks generados alrededor del spawn (¿mundo con un formato anterior a 1.18?)")
+        return jsonify(x0=c0x * 16, z0=c0z * 16, w=W, palette=pal, chunks=found, spawn=[sx, sz],
+                       blocks=base64.b64encode(blocks.tobytes()).decode(), heights=base64.b64encode(hts.tobytes()).decode())
+    finally:
+        src.close()
+
+
+# ---- revertir
+def restore_job(name, bid, mode):
+    st = RESTORES[name]
+    tmp = None
+    try:
+        d = server_dir(name)
+        b, src, pre = open_backup(name, bid)
+        try:
+            level = read_props(d).get("level-name", "world")
+            files = src.files()
+            subs = ("playerdata/", "players/", "stats/", "advancements/")
+            picks = [r for r in files if r.startswith(pre) and (mode == "world" or r[len(pre):].startswith(subs))]
+            if not picks:
+                raise RuntimeError("el backup no tiene datos de jugadores que restaurar" if mode == "players" else "el backup está vacío")
+            total = sum(files[r] for r in picks)
+            free = shutil.disk_usage(d).free
+            if free < total * 1.1 + 64 * 1024 * 1024:
+                raise RuntimeError(f"no hay espacio: hacen falta {total / 1e9:.1f} GB libres y hay {free / 1e9:.1f} GB")
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            tmp = d / f".panel-restore-{stamp}"
+            st.update(state="extracting", total=total, done=0, msg="Extrayendo el backup...")
+            for rel in picks:
+                out = (tmp / rel[len(pre):]).resolve()
+                if not out.is_relative_to(tmp.resolve()):
+                    continue
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with src.open(rel) as fi, open(out, "wb") as fo:
+                    while True:
+                        chunk = fi.read(1 << 20)
+                        if not chunk:
+                            break
+                        fo.write(chunk)
+                        st["done"] += len(chunk)
+            st.update(state="swapping", msg="Guardando el mundo actual en la papelera y poniendo el del backup...")
+            trash = d / ".panel-trash" / "mundos" / f"{stamp}_{level}"
+            world = d / level
+            if mode == "world":
+                if world.exists():
+                    trash.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(world), str(trash / level))
+                shutil.move(str(tmp), str(world))
+            else:
+                world.mkdir(exist_ok=True)
+                for top in sorted(tmp.iterdir()):
+                    dest = world / top.name
+                    if dest.exists():
+                        trash.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(dest), str(trash / top.name))
+                    shutil.move(str(top), str(dest))
+            tmp_left = tmp
+            if tmp_left.exists():
+                shutil.rmtree(tmp_left, ignore_errors=True)
+            st.update(state="done", msg="Listo. " + (f"El mundo anterior está en .panel-trash/mundos/{stamp}_{level}" if mode == "world" else "Los datos de jugadores anteriores están en .panel-trash/mundos/"), trash=f".panel-trash/mundos/{stamp}_{level}")
+        finally:
+            src.close()
+    except Exception as e:
+        if tmp and tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        st.update(state="error", msg=str(e))
+    st["finished"] = int(time.time())
+
+
+@app.post("/api/servers/<name>/backups/restore")
+def backup_restore(name):
+    server_dir(name)
+    body = request.get_json(silent=True) or {}
+    bid, mode = str(body.get("f", "")), body.get("mode", "world")
+    if mode not in ("world", "players"):
+        abort(400)
+    find_backup(name, bid)
+    state, _ = unit_state(name)
+    if state in BUSY_STATES:
+        return jsonify(error="apaga el servidor antes de revertir: si está encendido volvería a escribir encima del mundo restaurado"), 409
+    cur = RESTORES.get(name)
+    if cur and cur.get("state") in ("starting", "extracting", "swapping"):
+        return jsonify(error="ya hay una restauración en marcha"), 409
+    RESTORES[name] = {"state": "starting", "msg": "Preparando...", "done": 0, "total": 0, "backup": bid, "mode": mode, "started": int(time.time())}
+    threading.Thread(target=restore_job, args=(name, bid, mode), daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.get("/api/servers/<name>/backups/restore")
+def backup_restore_status(name):
+    server_dir(name)
+    return jsonify(RESTORES.get(name) or {"state": "idle"})
 
 
 # ================================================================ iconos de items
