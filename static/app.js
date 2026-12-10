@@ -1004,6 +1004,7 @@ function dcCollect() {
   const v = id => $('#dc-' + id).value, c = id => $('#dc-' + id).checked;
   const cfg = {enabled: c('enabled'), mode: v('mode'), channel_id: v('channel_id'), interval: +v('interval') || 60,
     chat_relay: c('chat_relay'), chat_channel_id: v('chat_channel_id'), chat_format: v('chat_format'),
+    chat_webhook_name: v('chat_webhook_name'), chat_avatar_mode: v('chat_avatar_mode'), chat_avatar: v('chat_avatar'),
     title: v('title'), description: v('description'), color_on: v('color_on'), color_off: v('color_off'), color_starting: v('color_starting'), color_stopping: v('color_stopping'),
     status_on: v('status_on'), status_off: v('status_off'), status_starting: v('status_starting'), status_stopping: v('status_stopping'),
     closed_text: v('closed_text'), closed_media: c('closed_media'), playerlist_style: v('playerlist_style'), playerlist_max: +v('playerlist_max') || 40,
@@ -1026,7 +1027,7 @@ async function dcPreview() {
   } catch (e) { if ($('#dc-pv')) $('#dc-pv').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 const DC_DEPS = [  // [id del campo, cuándo tiene sentido enseñarlo]: se esconde lo que no aplica con la configuración actual
-  ['token', f => f.mode === 'bot'], ['channel_id', f => f.mode === 'bot'], ['chat_channel_id', f => f.mode === 'bot'], ['chat_webhook', f => f.mode === 'webhook'],
+  ['token', f => f.mode === 'bot'], ['channel_id', f => f.mode === 'bot'], ['chat_channel_id', f => f.mode === 'bot'], ['chat_webhook', f => f.mode === 'webhook'], ['chat_webhook_name', f => f.mode === 'webhook'], ['chat_avatar_mode', f => f.mode === 'webhook'], ['chat_avatar', f => f.mode === 'webhook' && f.chat_avatar_mode === 'url'],
   ['webhook', f => f.mode === 'webhook'], ['webhook_name', f => f.mode === 'webhook'], ['webhook_avatar_mode', f => f.mode === 'webhook'], ['webhook_avatar', f => f.mode === 'webhook' && f.webhook_avatar_mode === 'url'],
   ['thumbnail', f => f.thumbnail_mode === 'url'], ['closed_media', f => f.thumbnail_mode !== 'none' || !!f.image.trim()],
   ['playerlist_style', f => dcOn(f, 'playerlist')], ['tps_command', f => dcOn(f, 'tps') || dcOn(f, 'mspt') || dcUses(f, 'tps') || dcUses(f, 'mspt')],
@@ -1054,8 +1055,15 @@ async function dcSave(quiet) {
   if (!quiet) { alert('Guardado'); tabDiscord(); }
 }
 async function dcChatTest() {
-  try { await dcSave(true); const r = await api(`/api/servers/${cur}/discord/chat-test`, {method: 'POST'}); alert('Mensaje de prueba enviado a Discord (' + r.message + ')'); }
+  try { await dcSave(true); const r = await api(`/api/servers/${cur}/discord/chat-test`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({confirm: true})}); alert('Mensaje de prueba enviado a Discord (' + r.message + ')'); dcChatLog(); }
   catch (e) { alert('No se pudo enviar: ' + e.message); }
+}
+async function dcChatLog() {
+  const el = $('#dc-chatlog'); if (!el) return;
+  try {
+    const d = await api(`/api/servers/${cur}/discord/chat-log`);
+    el.innerHTML = d.entries.length ? d.entries.map(e => `<div style="margin:2px 0"><span class="mut">${new Date(e.t * 1000).toLocaleString()}</span> · <b>${esc(e.source)}</b> · ${e.ok ? 'ok' : '<span class="err">' + esc(e.detail) + '</span>'} · ${esc(e.msg)}${e.origin ? ` <span class="mut">(${esc(e.origin)})</span>` : ''}</div>`).join('') : '<span class="mut">Todavía no se ha enviado nada.</span>';
+  } catch (e) { el.textContent = e.message; }
 }
 async function dcSend(isNew) {
   if (isNew && !confirm('¿Borrar el mensaje actual y crear uno nuevo? (cambiará su posición en el canal)')) return;
@@ -1112,7 +1120,11 @@ async function tabDiscord() {
     ${t('chat_channel_id', 'ID del canal de chat<small>Vacío = el mismo canal del estado. Pon aquí el canal donde el mod de Discord ↔ Minecraft pone el chat.</small>', c.chat_channel_id, '123456789012345678', 240)}
     <div class="prow"><label>URL del webhook del chat<small>Solo en modo webhook; vacía = el mismo webhook del estado. No se muestra una vez guardada.</small></label><div class="f"><input type="text" id="dc-chat_webhook" autocomplete="off" placeholder="${d.chat_webhook_set ? '•••••• guardada (déjalo vacío para conservarla)' : 'https://discord.com/api/webhooks/...'}" style="width:360px;max-width:100%">${d.chat_webhook_set ? ' <label class="mut"><input type="checkbox" id="dc-clrchook"> borrar</label>' : ''}</div></div>
     ${t('chat_format', 'Formato del mensaje<small>Puedes usar {tag} (la etiqueta del say, p. ej. [server]), {message} y {server}. Admite markdown de Discord.</small>', c.chat_format, '📢 **{tag}** {message}', 300)}
+    ${t('chat_webhook_name', 'Nombre del webhook del chat<small>Distinto del nombre del estado. Admite {server}. Solo modo webhook (con un bot, el chat sale con el nombre y avatar del bot).</small>', c.chat_webhook_name, '{server} · chat', 240)}
+    ${sel('chat_avatar_mode', 'Avatar del webhook del chat<small>«Icono del servidor» pone server-icon.png como avatar de este webhook (la primera vez que envía algo).</small>', c.chat_avatar_mode, [['server', 'Icono del servidor (automático)'], ['url', 'URL de una imagen'], ['none', 'El del webhook tal cual']])}
+    ${t('chat_avatar', 'URL del avatar del chat', c.chat_avatar, 'https://...')}
     <div class="prow"><label>Probar<small>Guarda los ajustes y manda un mensaje de prueba.</small></label><div class="f"><button type="button" onclick="dcChatTest()">Enviar mensaje de prueba</button></div></div>
+    <div class="prow"><label>Últimos envíos al chat<small>Qué salió, cuándo y desde dónde (consola, botón o cuenta atrás).</small></label><div class="f"><div id="dc-chatlog" style="font-size:12px"></div></div></div>
     <h4>Aspecto (servidor encendido)</h4>
     ${t('title', 'Título', c.title, '{server}')}
     <div class="prow"><label>Descripción</label><div class="f"><textarea id="dc-description" class="mini" style="max-width:420px">${esc(c.description)}</textarea></div></div>
@@ -1145,7 +1157,7 @@ async function tabDiscord() {
     <table class="dcvars">${d.placeholders.map(p => `<tr onclick="dcInsertVar('${p.name}')" title="Insertar {${p.name}}"><td><code>{${p.name}}</code></td><td>${esc(p.desc)}</td></tr>`).join('')}</table></div></div>`;
   const form = document.querySelector('.dcs > .rr');
   form.addEventListener('input', dcPreviewSoon); form.addEventListener('change', dcPreviewSoon);
-  form.addEventListener('input', dcDeps); form.addEventListener('change', dcDeps); dcDeps();
+  form.addEventListener('input', dcDeps); form.addEventListener('change', dcDeps); dcDeps(); dcChatLog();
   form.addEventListener('focusin', e => { if (e.target.matches('input[type=text], textarea')) dcLast = e.target; });
   dcPreview();
 }

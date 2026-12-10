@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -48,8 +49,9 @@ def main(argv):
         if not WEBHOOK_RE.match(url):
             print("mc-discord: falta la URL del webhook", file=sys.stderr)
             return 0
-        if cfg.get("webhook_name"):
-            body["username"] = str(cfg["webhook_name"])[:80]
+        body["username"] = ((cfg.get("chat_webhook_name") or "{server} · chat").replace("{server}", name).strip() or f"{name} · chat")[:80]
+        if cfg.get("chat_avatar_mode") == "url" and cfg.get("chat_avatar"):
+            body["avatar_url"] = cfg["chat_avatar"]  # con «icono del servidor» el avatar ya lo puso el panel en el propio webhook
     else:
         ch = re.sub(r"\D", "", str(cfg.get("chat_channel_id") or cfg.get("channel_id") or ""))
         if not rec.get("token") or not ch:
@@ -61,11 +63,25 @@ def main(argv):
         req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=5):
             pass
+        audit(name, tag, message, True, "enviado")
     except urllib.error.HTTPError as e:
         print(f"mc-discord: Discord respondió HTTP {e.code}", file=sys.stderr)
+        audit(name, tag, message, False, f"HTTP {e.code}")
     except Exception as e:
         print(f"mc-discord: {e}", file=sys.stderr)
+        audit(name, tag, message, False, str(e))
     return 0
+
+
+def audit(name, tag, message, ok, detail):
+    """Lo anota en data/discord-chat.log, el mismo registro que ve el panel."""
+    try:
+        base = os.environ.get("MCPANEL_DATA") or os.path.join(os.environ.get("MCPANEL_DIR", "/opt/mcpanel"), "data")
+        rec = {"t": int(time.time()), "server": name, "source": "cuenta atrás (mc-stop.sh)", "ok": ok, "detail": detail, "msg": f"{tag} {message}"[:200], "origin": "mc-discord"}
+        with open(os.path.join(base, "discord-chat.log"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":

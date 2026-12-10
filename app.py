@@ -17,6 +17,7 @@ import tarfile
 import subprocess
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 import time
@@ -1884,7 +1885,7 @@ def command(name):
         if announced:  # tellraw no queda en latest.log: se anota en logs/panel.log
             panel_log(name, "panel", announced)
         if m:  # y el say también sale en el chat de Discord (si está activado)
-            discord_chat_async(name, tag or "[Rcon]", m.group(1))
+            discord_chat_async(name, tag or "[Rcon]", m.group(1), f"consola · {request.remote_addr}")
         return jsonify(output=out)
     except Exception as e:
         return jsonify(error=str(e)), 500
@@ -2130,6 +2131,8 @@ DISCORD_DEFAULT = {
     "tps_command": "", "webhook_name": "", "webhook_avatar_mode": "server", "webhook_avatar": "",
     # chat: lo que el panel difunde con tellraw (say de la consola y avisos de la cuenta atrás) también sale en Discord
     "chat_relay": False, "chat_channel_id": "", "chat_format": "📢 **{tag}** {message}",
+    # el webhook del chat tiene su propio nombre (distinto del del estado) y su avatar (por defecto, el icono del servidor)
+    "chat_webhook_name": "{server} · chat", "chat_avatar_mode": "server", "chat_avatar": "",
 }
 _dlock = threading.RLock()
 _dfile = lambda: DATA / "discord.json"
@@ -2197,6 +2200,8 @@ def dsan(inp, base=None):
     out["channel_id"] = re.sub(r"\D", "", out["channel_id"])[:25]
     out["chat_channel_id"] = re.sub(r"\D", "", out["chat_channel_id"])[:25]
     out["chat_format"] = out["chat_format"].strip() or DISCORD_DEFAULT["chat_format"]
+    if out["chat_avatar_mode"] not in ("server", "url", "none"):
+        out["chat_avatar_mode"] = "server"
     for k in ("color_on", "color_off", "color_starting", "color_stopping"):
         if not re.match(r"^#[0-9a-fA-F]{6}$", out[k]):
             out[k] = DISCORD_DEFAULT[k]
@@ -2611,8 +2616,38 @@ def discord_put(name):
 def discord_chat_test(name):
     """Manda un mensaje de prueba al canal de chat con los ajustes guardados."""
     server_dir(name)
-    ok, msg = discord_chat_send(name, CFG.get("say_tag", "[server]"), "Mensaje de prueba del panel", force=True)
+    origin = request.headers.get("Origin", "")
+    who = f"{request.remote_addr} · {request.headers.get('User-Agent', '?')[:120]} · Referer {request.headers.get('Referer', '-')}"
+    if origin and urllib.parse.urlparse(origin).netloc != request.host:  # otra página intentando usar el panel
+        chat_audit(name, "test", "", "RECHAZADO: petición desde otro origen", False, f"Origin {origin}", who)
+        return jsonify(error="petición rechazada (origen distinto)"), 403
+    if not (request.get_json(silent=True) or {}).get("confirm"):
+        chat_audit(name, "test", "", "RECHAZADO: sin confirmación", False, "falta confirm", who)
+        return jsonify(error="falta la confirmación del botón"), 400
+    last = CHAT_TEST_LAST.get(name, 0)
+    if time.time() - last < 5:
+        return jsonify(error="espera unos segundos entre pruebas"), 429
+    CHAT_TEST_LAST[name] = time.time()
+    ok, msg = discord_chat_send(name, CFG.get("say_tag", "[server]"), "Mensaje de prueba del panel", force=True, source="test", origin=who)
     return (jsonify(ok=True, message=msg) if ok else (jsonify(error=msg), 502))
+
+
+CHAT_TEST_LAST = {}
+
+
+@app.get("/api/servers/<name>/discord/chat-log")
+def discord_chat_log(name):
+    """Últimos envíos al chat de Discord de este servidor (de dónde salieron: consola, botón de prueba o la cuenta atrás)."""
+    server_dir(name)
+    out = []
+    try:
+        for ln in CHAT_LOG.read_text(encoding="utf-8").splitlines()[-200:]:
+            r = json.loads(ln)
+            if r.get("server") == name:
+                out.append(r)
+    except (OSError, ValueError):
+        pass
+    return jsonify(entries=out[-25:][::-1])
 
 
 _prev_cache = {}
@@ -2681,7 +2716,42 @@ def chat_text(cfg, name, tag, message):
     return txt[:2000]
 
 
-def discord_chat_send(name, tag, message, force=False):
+CHAT_LOG = DATA / "discord-chat.log"
+_chat_log_lock = threading.Lock()
+
+
+def chat_audit(name, source, tag, message, ok, detail, origin=""):
+    """Una línea por mensaje enviado al chat de Discord (qué, cuándo y quién lo pidió): data/discord-chat.log."""
+    rec = {"t": int(time.time()), "server": name, "source": source, "ok": ok, "detail": str(detail)[:200], "msg": f"{tag} {message}"[:200], "origin": origin[:300]}
+    try:
+        with _chat_log_lock:
+            lines = CHAT_LOG.read_text(encoding="utf-8").splitlines() if CHAT_LOG.is_file() else []
+            lines = (lines + [json.dumps(rec, ensure_ascii=False)])[-400:]
+            CHAT_LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def chat_sync_avatar(name, cfg, hook):
+    """Avatar «icono del servidor»: el de un mensaje de webhook solo puede ser una URL, así que se pone como avatar del propio webhook."""
+    if not (cfg["mode"] == "webhook" and cfg["chat_avatar_mode"] == "server"):
+        return
+    raw = server_icon(name)
+    if not raw:
+        return
+    h = hashlib.md5(raw).hexdigest()
+    if dload().get(name, {}).get("chat_icon_hash") == h:
+        return
+    code, _ = discord_req("PATCH", hook, None, {"avatar": "data:image/png;base64," + base64.b64encode(raw).decode()})
+    if code == 200:
+        dmutate(name, chat_icon_hash=h)
+
+
+def chat_username(cfg, name):
+    return (cfg["chat_webhook_name"].replace("{server}", name).strip() or f"{name} · chat")[:80]
+
+
+def discord_chat_send(name, tag, message, force=False, source="say", origin=""):
     """Manda al canal de chat de Discord un say / aviso del panel. Devuelve (ok, texto)."""
     cfg = dcfg(name)
     if not (cfg["chat_relay"] or force):
@@ -2689,20 +2759,26 @@ def discord_chat_send(name, tag, message, force=False):
     try:
         url, tok = chat_target(name, cfg)
         body = {"content": chat_text(cfg, name, tag, message), "allowed_mentions": {"parse": []}}
-        if cfg["mode"] == "webhook" and cfg["webhook_name"]:
-            body["username"] = cfg["webhook_name"][:80]
+        if cfg["mode"] == "webhook":
+            body["username"] = chat_username(cfg, name)
+            if cfg["chat_avatar_mode"] == "url" and cfg["chat_avatar"]:
+                body["avatar_url"] = cfg["chat_avatar"]
+            try:
+                chat_sync_avatar(name, cfg, url)
+            except Exception as e:
+                print(f"discord chat avatar ({name}): {e}", flush=True)
         code, j = discord_req("POST", url, tok, body)
-        if code in (200, 204):
-            return True, "enviado"
-        return False, j.get("message") or f"HTTP {code}"
+        ok, detail = (True, "enviado") if code in (200, 204) else (False, j.get("message") or f"HTTP {code}")
     except Exception as e:
-        return False, str(e)
+        ok, detail = False, str(e)
+    chat_audit(name, source, tag, message, ok, detail, origin)
+    return ok, detail
 
 
-def discord_chat_async(name, tag, message):
+def discord_chat_async(name, tag, message, origin=""):
     """Sin esperar a Discord: el say de la consola no debe tardar más por esto."""
     def run():
-        ok, msg = discord_chat_send(name, tag, message)
+        ok, msg = discord_chat_send(name, tag, message, origin=origin)
         if not ok:
             print(f"discord chat ({name}): {msg}", flush=True)
     threading.Thread(target=run, daemon=True).start()
