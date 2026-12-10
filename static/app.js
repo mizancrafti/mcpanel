@@ -829,7 +829,7 @@ const bkSize = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : b >=
 const bkDate = ts => new Date(ts * 1000).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 let bkList = [], bkCur = null, bkT = null;
 async function tabBackups() {
-  clearTimeout(bkT); bkV = null;
+  clearTimeout(bkT); clearTimeout(bkBmT); bkV = null;
   const d = await api(`/api/servers/${cur}/backups`);
   bkList = d.backups;
   $('#tab').innerHTML = `<p><b>${d.backups.length}</b> backup${d.backups.length === 1 ? '' : 's'} · <b>${bkSize(d.total)}</b> en total${d.free != null ? ` · ${bkSize(d.free)} libres en el disco` : ''}
@@ -880,7 +880,9 @@ async function bkPreview(i) {
       <b>Jugadores en este backup</b> ${p.players.length ? p.players.map(u => `<a data-u="${esc(u.uuid)}" onclick="bkPlayer(${i}, this.dataset.u, this.textContent)" style="margin-right:10px">${esc(u.name)}</a>`).join('') : '<span class="mut">ninguno</span>'}
       <div id="bk-pl"></div>
       <div style="margin-top:10px">${p.has_map ? `<button type="button" onclick="bkMap(${i})">Ver mapa del mundo</button> <span class="mut">vista desde arriba, se arrastra y se hace zoom con la rueda; no extrae nada</span>` : '<span class="mut">Sin mapa: no encuentro regiones del overworld en el backup.</span>'}</div>
-      <div id="bk-map"></div></div>`;
+      <div id="bk-map"></div>
+      <div style="margin-top:10px"><button type="button" onclick="bkBlueMap(${i})">Mapa 3D (BlueMap)</button> <span class="mut">renderiza una copia del mundo con BlueMap (tarda; opcional)</span></div>
+      <div id="bk-bm"></div></div>`;
     box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
@@ -893,6 +895,44 @@ async function bkPlayer(i, u, nm) {
       <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}<b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}`;
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
+// Mapa 3D con BlueMap (opcional): el panel extrae el backup, lo renderiza con el CLI y deja abierto su visor en un puerto propio
+let bkBmT = null, bkBmAsked = false;
+async function bkBlueMap(i) {
+  const box = $('#bk-bm'), b = bkList[i];
+  clearTimeout(bkBmT);
+  try {
+    const st = await api(`/api/servers/${cur}/backups/bluemap`);
+    if (!st.setup.ok) {
+      box.innerHTML = `<div class="bpbox" style="margin-top:8px"><b>BlueMap no está configurado:</b> ${esc(st.setup.msg)}.<br>Descarga <code>bluemap-…-cli.jar</code> de <a href="https://github.com/BlueMap-Minecraft/BlueMap/releases" target="_blank">github.com/BlueMap-Minecraft/BlueMap/releases</a>, instala el Java que pida esa versión y pon en <code>config.json</code> del panel <code>"bluemap_cli": "/ruta/al/bluemap-cli.jar"</code> (opcional: <code>"bluemap_java"</code>, <code>"bluemap_xmx"</code>, <code>"bluemap_threads"</code>, <code>"bluemap_port"</code>).</div>`;
+      return;
+    }
+    if (!(st.state !== 'idle' && st.backup === b.id)) {
+      if (!bkBmAsked && !confirm('BlueMap descarga el cliente de Minecraft (de Mojang) para sacar las texturas de los bloques: al continuar aceptas su EULA.\n\nSe extrae una copia del mundo del backup (hace falta espacio libre) y renderizarlo puede tardar de minutos a horas según el tamaño y gasta CPU del servidor. ¿Continuar?')) return;
+      bkBmAsked = true;
+      await api(`/api/servers/${cur}/backups/bluemap`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({f: b.id, accept: true})});
+    }
+    bkBmPoll();
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+async function bkBmPoll() {
+  const box = $('#bk-bm'); if (!box) return;
+  try {
+    const st = await api(`/api/servers/${cur}/backups/bluemap`), url = st.port ? `${location.protocol}//${location.hostname}:${st.port}/` : '';
+    const run = ['starting', 'extracting', 'rendering'].includes(st.state), pct = st.total ? Math.round(100 * st.done / st.total) : 0;
+    box.innerHTML = `<div class="bpbox" style="margin-top:8px">${st.state === 'error' ? `<span class="err">BlueMap falló:</span><pre style="white-space:pre-wrap">${esc(st.msg)}</pre>` : `<b>${{starting: 'Preparando', extracting: 'Extrayendo el mundo', rendering: 'Renderizando', ready: 'BlueMap listo', stopped: 'BlueMap cerrado', idle: ''}[st.state] || ''}</b> <span class="mut">${esc(st.msg || '')}</span>`}
+      ${st.state === 'extracting' ? `<div style="background:#2a2f36;height:8px;border-radius:4px;margin-top:6px"><div style="background:#4aa3ff;height:8px;border-radius:4px;width:${pct}%"></div></div>` : ''}
+      ${st.state === 'rendering' && st.log ? `<pre style="white-space:pre-wrap;font-size:11px;max-height:120px;overflow:auto">${esc(st.log)}</pre>` : ''}
+      <div style="margin-top:6px">${st.web_ready ? `<a href="${esc(url)}" target="_blank">Abrir BlueMap (${esc(url)})</a> ` : ''}${st.state !== 'idle' && st.state !== 'stopped' ? `<button type="button" onclick="bkBmStop()">Cerrar BlueMap</button>` : ''}</div>
+      ${st.state === 'rendering' ? '<span class="mut">El visor ya se puede abrir: el mapa se va completando según se renderiza.</span>' : ''}</div>`;
+    if (run || (st.state === 'rendering')) bkBmT = setTimeout(bkBmPoll, 2000);
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+async function bkBmStop() {
+  clearTimeout(bkBmT);
+  try { await api(`/api/servers/${cur}/backups/bluemap`, {method: 'DELETE'}); } catch (e) { alert(e.message); }
+  bkBmPoll();
+}
+
 // color medio de un bloque a partir de su textura (la de arriba si la tiene)
 const bkCol = new Map();
 function bkBlockColor(name) {

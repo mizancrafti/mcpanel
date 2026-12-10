@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Panel web para gestionar servidores de Minecraft (systemd + RCON). Sin login."""
 import array
+import atexit
 import base64
 import hashlib
 import ipaddress
@@ -1002,7 +1003,7 @@ def backups(name):
     except OSError:
         free = None
     return jsonify(backups=lst, total=sum(b["size"] for b in lst), free=free, dirs=backup_dirs(), level=read_props(d).get("level-name", "world"),
-                   restoring=RESTORES.get(name))
+                   restoring=RESTORES.get(name), bluemap=bm_status_info())
 
 
 def level_info(src, pre):
@@ -1275,6 +1276,213 @@ def backup_maptile(name):
     finally:
         src.close()
     return Response(data, mimetype="application/json", headers={"Content-Encoding": "gzip", "Cache-Control": "private, max-age=3600"})
+
+
+# ---- mapa 3D con BlueMap (opcional): el CLI de BlueMap renderiza el mundo del backup (extraído a data/bluemap) y se abre su visor
+# Hace falta el bluemap-cli.jar (config.json: "bluemap_cli") y el Java que pida esa versión (la 5.x pide Java 25). BlueMap
+# descarga el cliente de Minecraft para sacar las texturas, así que pide aceptar el EULA de Mojang la primera vez.
+BM_DIR = DATA / "bluemap"
+BM_JOB = {}
+BM_DIMS = {"overworld": ("minecraft:overworld", "Overworld", "#7dabff", 0.1, 55), "nether": ("minecraft:the_nether", "Nether", "#290000", 0.6, -10000), "end": ("minecraft:the_end", "End", "#080010", 0.6, -10000)}
+
+
+def bm_cli():
+    return Path(CFG.get("bluemap_cli") or BM_DIR / "bluemap-cli.jar")
+
+
+def bm_status_info():
+    cli, java = bm_cli(), CFG.get("bluemap_java", "java")
+    ok = cli.is_file() and bool(shutil.which(java))
+    msg = "" if ok else (f"no encuentro el jar de BlueMap CLI en {cli}" if not cli.is_file() else f"no encuentro «{java}» (la 5.x de BlueMap pide Java 25)")
+    return {"ok": ok, "cli": str(cli), "msg": msg}
+
+
+def bm_hocon_str(x):
+    return json.dumps(str(x), ensure_ascii=False)
+
+
+def bm_write_config(root, port, dims, players):
+    cfg = root / "config"
+    (cfg / "maps").mkdir(parents=True, exist_ok=True)
+    (cfg / "storages").mkdir(exist_ok=True)
+    (root / "logs").mkdir(exist_ok=True)
+    (BM_DIR / "data").mkdir(parents=True, exist_ok=True)
+    q = bm_hocon_str
+    (cfg / "core.conf").write_text(f'accept-download: true\ndata: {q(BM_DIR / "data")}\nrender-thread-count: {int(CFG.get("bluemap_threads", 2))}\nmetrics: false\nlog: {{ file: {q(root / "logs" / "core.log")}, append: false }}\n', encoding="utf-8")
+    (cfg / "webapp.conf").write_text(f'enabled: true\nwebroot: {q(root / "web")}\nupdate-settings-file: true\nuse-cookies: false\n', encoding="utf-8")
+    (cfg / "webserver.conf").write_text(f'enabled: true\nwebroot: {q(root / "web")}\nip: {q(CFG.get("bluemap_bind", "0.0.0.0"))}\nport: {port}\nsse-enabled: false\nlog: {{ file: {q(root / "logs" / "web.log")}, append: false }}\n', encoding="utf-8")
+    (cfg / "storages" / "file.conf").write_text(f'storage-type: file\nroot: {q(root / "web" / "maps")}\ncompression: gzip\n', encoding="utf-8")
+    for old in (cfg / "maps").glob("*.conf"):
+        old.unlink()
+    for i, (mid, (dim, label, sky, amb, caves)) in enumerate(dims.items()):
+        marks = ",\n".join(f'      {q(p["uuid"])}: {{ type: "poi", position: {{ x: {p["pos"][0]}, y: {p["pos"][1]}, z: {p["pos"][2]} }}, label: {q(p["name"])}, sorting: 0, listed: true, icon: "assets/poi.svg", anchor: {{ x: 25, y: 45 }}, min-distance: 0, max-distance: 10000000 }}'
+                           for p in players if p.get("pos") and len(p["pos"]) == 3 and (p.get("dimension") or "minecraft:overworld") == dim)
+        sets = f'marker-sets: {{\n  players: {{ label: "Jugadores (última posición guardada)", toggleable: true, default-hidden: false, sorting: 0, markers: {{\n{marks}\n  }} }}\n}}\n' if marks else "marker-sets: {}\n"
+        mask = "render-mask: [ { }, { subtract: true, min-y: 90, max-y: 127 } ]\n" if mid == "nether" else ""
+        (cfg / "maps" / f"{mid}.conf").write_text(f'world: {q(root / "world")}\ndimension: {q(dim)}\nname: {q(label)}\nsorting: {i}\nsky-color: {q(sky)}\nvoid-color: "#000000"\nambient-light: {amb}\nremove-caves-below-y: {caves}\n{mask}storage: "file"\n{sets}', encoding="utf-8")
+
+
+def bm_extract(src, pre, dest, st):
+    files = src.files()
+    picks = [r for r in files if r.startswith(pre)]
+    total = sum(files[r] for r in picks)
+    if shutil.disk_usage(BM_DIR).free < total * 1.3 + 256 * 1024 * 1024:
+        raise RuntimeError(f"no hay espacio para extraer el mundo ({total / 1e9:.1f} GB)")
+    st.update(state="extracting", total=total, done=0, msg="Extrayendo el mundo del backup...")
+    dest = dest.resolve()
+    for rel in picks:
+        out = (dest / rel[len(pre):]).resolve()
+        if not out.is_relative_to(dest):
+            continue
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with src.open(rel) as fi, open(out, "wb") as fo:
+            while True:
+                chunk = fi.read(1 << 20)
+                if not chunk:
+                    break
+                fo.write(chunk)
+                st["done"] += len(chunk)
+
+
+def bm_free_port():
+    base = int(CFG.get("bluemap_port", 8100))
+    for p in range(base, base + 50):
+        with socket.socket() as sk:
+            if sk.connect_ex(("127.0.0.1", p)) != 0:
+                return p
+    raise RuntimeError("no hay un puerto libre para el visor de BlueMap")
+
+
+def bm_tail(path, n=8):
+    try:
+        return "\n".join(Path(path).read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+    except OSError:
+        return ""
+
+
+def bm_stop(job=None):
+    job = job or BM_JOB.get("cur")
+    if not job:
+        return
+    job["stopping"] = True
+    for k in ("render", "web"):
+        pr = job.get(k)
+        if pr and pr.poll() is None:
+            pr.terminate()
+            try:
+                pr.wait(8)
+            except subprocess.TimeoutExpired:
+                pr.kill()
+    shutil.rmtree(job["root"] / "world", ignore_errors=True)  # el mundo extraído solo hace falta para renderizar
+    job["state"] = "stopped"
+    job["msg"] = "BlueMap cerrado"
+
+
+def bm_run(job, name, bid, accept):
+    root, st = job["root"], job
+    try:
+        b, src, pre = open_backup(name, bid)
+        try:
+            players = backup_players(src, pre, name, with_pos=True)
+            done = (root / "done").is_file() and (root / "web" / "index.html").is_file()
+            if not done:
+                shutil.rmtree(root / "world", ignore_errors=True)
+                root.mkdir(parents=True, exist_ok=True)
+                bm_extract(src, pre, root / "world", st)
+        finally:
+            src.close()
+        w = root / "world"
+        dims = {"overworld": BM_DIMS["overworld"]}
+        if done or (w / "DIM-1").is_dir() or (w / "dimensions/minecraft/the_nether").is_dir():
+            dims["nether"] = BM_DIMS["nether"]
+        if done or (w / "DIM1").is_dir() or (w / "dimensions/minecraft/the_end").is_dir():
+            dims["end"] = BM_DIMS["end"]
+        if done:  # ya renderizado antes: solo se abre el visor
+            dims = {m.stem: BM_DIMS[m.stem] for m in (root / "config" / "maps").glob("*.conf") if m.stem in BM_DIMS} or dims
+        port = bm_free_port()
+        job["port"] = port
+        bm_write_config(root, port, dims, players)
+        java, cli = CFG.get("bluemap_java", "java"), str(bm_cli())
+        env = {**os.environ}
+        low = lambda: os.nice(10)  # el panel y el servidor de Minecraft primero
+        if not done:
+            st.update(state="rendering", msg="Renderizando con BlueMap (la primera vez descarga los recursos de Minecraft)...")
+            job["render"] = subprocess.Popen([java, f"-Xmx{CFG.get('bluemap_xmx', '2G')}", "-jar", cli, "--config-folder", str(root / "config"), "--render"],
+                                             cwd=root, stdout=open(root / "logs" / "render.out", "w"), stderr=subprocess.STDOUT, preexec_fn=low, env=env)
+            t0 = time.time()
+            while not (root / "web" / "index.html").is_file():  # el render genera la web al empezar
+                if job["render"].poll() is not None or time.time() - t0 > 300:
+                    break
+                time.sleep(1)
+        if (root / "web" / "index.html").is_file():
+            job["web"] = subprocess.Popen([java, "-Xmx256M", "-jar", cli, "--config-folder", str(root / "config"), "--web"],
+                                          cwd=root, stdout=open(root / "logs" / "web.out", "w"), stderr=subprocess.STDOUT, preexec_fn=low, env=env)
+            job["web_ok"] = True
+        if not done:
+            rc = job["render"].wait()
+            if job.get("stopping"):
+                return
+            if rc != 0:
+                raise RuntimeError(f"BlueMap terminó con error ({rc}):\n" + bm_tail(root / "logs" / "render.out"))
+            (root / "done").write_text(str(int(time.time())))
+            shutil.rmtree(root / "world", ignore_errors=True)
+        if not job.get("web"):
+            raise RuntimeError("BlueMap no generó la web:\n" + bm_tail(root / "logs" / "render.out"))
+        st.update(state="ready", msg="Listo")
+    except Exception as e:
+        if not job.get("stopping"):
+            st.update(state="error", msg=str(e))
+
+
+atexit.register(lambda: bm_stop())  # al cerrar el panel no se queda ningún BlueMap huérfano
+
+
+@app.post("/api/servers/<name>/backups/bluemap")
+def backup_bluemap_start(name):
+    server_dir(name)
+    body = request.get_json(silent=True) or {}
+    bid = str(body.get("f", ""))
+    b = find_backup(name, bid)
+    info = bm_status_info()
+    if not info["ok"]:
+        return jsonify(error=info["msg"]), 400
+    if not body.get("accept"):
+        return jsonify(error="hay que aceptar que BlueMap descargue el cliente de Minecraft (EULA de Mojang)"), 400
+    cur = BM_JOB.get("cur")
+    key = map_cache_dir(b).name
+    if cur and cur["key"] == key and cur["state"] in ("starting", "extracting", "rendering", "ready"):
+        return jsonify(ok=True)
+    if cur:
+        bm_stop(cur)
+    BM_DIR.mkdir(parents=True, exist_ok=True)
+    job = {"key": key, "root": BM_DIR / key, "state": "starting", "msg": "Preparando...", "backup": bid, "server": name, "started": int(time.time()), "done": 0, "total": 0}
+    BM_JOB["cur"] = job
+    threading.Thread(target=bm_run, args=(job, name, bid, True), daemon=True).start()
+    ttl = float(CFG.get("bluemap_max_minutes", 120)) * 60
+    t = threading.Timer(ttl, lambda: bm_stop(job) if BM_JOB.get("cur") is job else None)
+    t.daemon = True
+    t.start()
+    return jsonify(ok=True)
+
+
+@app.get("/api/servers/<name>/backups/bluemap")
+def backup_bluemap_status(name):
+    server_dir(name)
+    job = BM_JOB.get("cur")
+    info = bm_status_info()
+    if not job or job["server"] != name:
+        return jsonify(state="idle", setup=info)
+    out = {k: job.get(k) for k in ("state", "msg", "port", "backup", "done", "total", "started")}
+    out["log"] = bm_tail(job["root"] / "logs" / "render.out", 6) if job["state"] in ("rendering", "error") else ""
+    out["web_ready"] = bool(job.get("web_ok"))
+    return jsonify(**out, setup=info)
+
+
+@app.delete("/api/servers/<name>/backups/bluemap")
+def backup_bluemap_stop(name):
+    server_dir(name)
+    bm_stop()
+    return jsonify(ok=True)
 
 
 # ---- revertir
