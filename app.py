@@ -1018,7 +1018,7 @@ def level_info(src, pre):
             "last_played": dta.get("LastPlayed"), "spawn": spawn, "seed": seed}
 
 
-def backup_players(src, pre, name):
+def backup_players(src, pre, name, with_pos=False):
     names = {}
     try:
         for e in json.loads((server_dir(name) / "usercache.json").read_text(encoding="utf-8")):
@@ -1031,6 +1031,12 @@ def backup_players(src, pre, name):
             if rel.startswith(pre + sub) and rel.endswith(".dat") and "/" not in rel[len(pre + sub):]:
                 u = rel[len(pre + sub):-4].lower()
                 out[u] = {"uuid": u, "name": names.get(u, u)}
+                if with_pos:  # última posición guardada en el backup
+                    try:
+                        n = nbt_parse(src.read(rel))
+                        out[u].update(pos=[round(x, 1) for x in n.get("Pos", [])], dimension=n.get("Dimension"))
+                    except Exception:
+                        pass
     return sorted(out.values(), key=lambda x: x["name"].lower())
 
 
@@ -1143,64 +1149,132 @@ def chunk_surface(ch):
     return out
 
 
-@app.get("/api/servers/<name>/backups/map")
-def backup_map(name):
-    """Mapa cenital (un píxel por bloque) alrededor del spawn: por columna el bloque de la superficie y su altura."""
+def band_columns(args):
+    """Procesa unas filas de chunks de una región (en un proceso aparte): devuelve (paleta, bloques, alturas) de esas filas."""
+    reg, r0, r1 = args
+    pal, pidx = [""], {"": 0}
+    W = 512
+    blocks, hts = array.array("H", [0]) * ((r1 - r0) * 16 * W), array.array("h", [0]) * ((r1 - r0) * 16 * W)
+    found = 0
+    for cz in range(r0, r1):
+        for cx in range(32):
+            try:
+                col = chunk_surface(read_chunk(reg, cx, cz) or {})
+            except Exception:
+                col = None
+            if not col:
+                continue
+            found += 1
+            for i, (bn, y) in enumerate(col):
+                if bn is None:
+                    continue
+                if bn not in pidx:
+                    pidx[bn] = len(pal)
+                    pal.append(bn)
+                o = ((cz - r0) * 16 + i // 16) * W + cx * 16 + i % 16
+                blocks[o], hts[o] = pidx[bn], y
+    return pal, blocks, hts, found
+
+
+_pool = None
+
+
+def band_pool():
+    """Procesos para el mapa: el trabajo de leer chunks es de CPU y en Python puro, así que se reparte entre los núcleos."""
+    global _pool
+    if _pool is None:
+        import concurrent.futures
+        import multiprocessing
+        n = max(1, min(4, (os.cpu_count() or 2) - 1))
+        _pool = concurrent.futures.ProcessPoolExecutor(max_workers=n, mp_context=multiprocessing.get_context("fork"))
+    return _pool
+
+
+MAPCACHE = DATA / "maptiles"
+MAPCACHE_MAX = 400 * 1024 * 1024
+
+
+def map_cache_prune():
     try:
-        r = max(1, min(int(request.args.get("r", 6)), 12))
-    except ValueError:
-        abort(400)
+        files = sorted((f for f in MAPCACHE.rglob("*.gz") if f.is_file()), key=lambda f: f.stat().st_mtime)
+        tot = sum(f.stat().st_size for f in files)
+        while files and tot > MAPCACHE_MAX:
+            f = files.pop(0)
+            tot -= f.stat().st_size
+            f.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def region_tile(src, rel, cache_file):
+    """Una región entera (512x512 bloques) como JSON comprimido; se guarda en data/maptiles para no repetir el trabajo."""
+    if cache_file.is_file():
+        return cache_file.read_bytes()
+    reg = src.read(rel)
+    bands = [(reg, r0, r0 + 4) for r0 in range(0, 32, 4)]
+    try:
+        parts = list(band_pool().map(band_columns, bands))
+    except Exception as e:  # sin procesos (p. ej. entorno restringido): se hace aquí
+        print("mapa: sin procesos en paralelo:", e, flush=True)
+        parts = [band_columns(b) for b in bands]
+    pal, pidx = [""], {"": 0}
+    blocks, hts, found = array.array("H"), array.array("h"), 0
+    for ppal, pb, ph, f in parts:
+        remap = []
+        for n in ppal:
+            if n not in pidx:
+                pidx[n] = len(pal)
+                pal.append(n)
+            remap.append(pidx[n])
+        blocks.extend(array.array("H", (remap[v] for v in pb)))
+        hts.extend(ph)
+        found += f
+    data = gzip.compress(json.dumps({"palette": pal, "chunks": found, "blocks": base64.b64encode(blocks.tobytes()).decode(),
+                                     "heights": base64.b64encode(hts.tobytes()).decode()}).encode(), 5)
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_bytes(data)
+    map_cache_prune()
+    return data
+
+
+def map_cache_dir(b):
+    return MAPCACHE / hashlib.sha1(f"{b['id']}|{b['size']}|{b['mtime']}".encode()).hexdigest()[:16]
+
+
+@app.get("/api/servers/<name>/backups/mapinfo")
+def backup_mapinfo(name):
+    """Lo que necesita el visor del mapa: regiones que existen, spawn y dónde estaba cada jugador."""
     b, src, pre = open_backup(name, request.args.get("f", ""))
     try:
         files = src.files()
         regs = region_files(files, pre)
-        if not regs:
-            abort(404, "ese backup no tiene regiones del overworld")
         try:
-            sx, sz = (level_info(src, pre)["spawn"] or [0, 0, 0])[0::2]
-            sx, sz = int(sx), int(sz)
+            sp = level_info(src, pre)["spawn"] or [0, 64, 0]
+            spawn = [int(sp[0]), int(sp[2])]
         except Exception:
-            (rx0, rz0) = next(iter(regs))
-            sx, sz = rx0 * 512 + 256, rz0 * 512 + 256
-        if "cx" in request.args and "cz" in request.args:
-            sx, sz = int(request.args["cx"]), int(request.args["cz"])
-        ccx, ccz = sx >> 4, sz >> 4
-        c0x, c0z, n = ccx - r, ccz - r, 2 * r
-        W = n * 16
-        pal, pidx = [""], {"": 0}
-        blocks, hts = array.array("H", [0]) * (W * W), array.array("h", [0]) * (W * W)
-        loaded, found, t0 = {}, 0, time.time()
-        for dz in range(n):
-            for dx in range(n):
-                cx, cz = c0x + dx, c0z + dz
-                key = (cx >> 5, cz >> 5)
-                if key not in regs:
-                    continue
-                if key not in loaded:
-                    loaded[key] = src.read(regs[key])
-                try:
-                    col = chunk_surface(read_chunk(loaded[key], cx, cz) or {})
-                except Exception:
-                    col = None
-                if not col:
-                    continue
-                found += 1
-                for i, (bn, y) in enumerate(col):
-                    if bn is None:
-                        continue
-                    if bn not in pidx:
-                        pidx[bn] = len(pal)
-                        pal.append(bn)
-                    o = (dz * 16 + i // 16) * W + dx * 16 + i % 16
-                    blocks[o], hts[o] = pidx[bn], y
-            if time.time() - t0 > 60:
-                break
-        if not found:
-            abort(404, "no hay chunks generados alrededor del spawn (¿mundo con un formato anterior a 1.18?)")
-        return jsonify(x0=c0x * 16, z0=c0z * 16, w=W, palette=pal, chunks=found, spawn=[sx, sz],
-                       blocks=base64.b64encode(blocks.tobytes()).decode(), heights=base64.b64encode(hts.tobytes()).decode())
+            spawn = [0, 0]
+        return jsonify(regions=sorted(regs), spawn=spawn, players=backup_players(src, pre, name, with_pos=True))
     finally:
         src.close()
+
+
+@app.get("/api/servers/<name>/backups/maptile")
+def backup_maptile(name):
+    try:
+        rx, rz = int(request.args["rx"]), int(request.args["rz"])
+    except (KeyError, ValueError):
+        abort(400)
+    b, src, pre = open_backup(name, request.args.get("f", ""))
+    try:
+        rel = region_files(src.files(), pre).get((rx, rz))
+        if not rel:
+            abort(404, "esa región no existe en el backup")
+        data = region_tile(src, rel, map_cache_dir(b) / f"{rx}.{rz}.json.gz")
+    except ValueError as e:
+        abort(400, str(e))
+    finally:
+        src.close()
+    return Response(data, mimetype="application/json", headers={"Content-Encoding": "gzip", "Cache-Control": "private, max-age=3600"})
 
 
 # ---- revertir

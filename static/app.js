@@ -829,7 +829,7 @@ const bkSize = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : b >=
 const bkDate = ts => new Date(ts * 1000).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 let bkList = [], bkCur = null, bkT = null;
 async function tabBackups() {
-  clearTimeout(bkT);
+  clearTimeout(bkT); bkV = null;
   const d = await api(`/api/servers/${cur}/backups`);
   bkList = d.backups;
   $('#tab').innerHTML = `<p><b>${d.backups.length}</b> backup${d.backups.length === 1 ? '' : 's'} · <b>${bkSize(d.total)}</b> en total${d.free != null ? ` · ${bkSize(d.free)} libres en el disco` : ''}
@@ -866,7 +866,7 @@ async function bkRestoreAsk(i) {
   catch (e) { alert(e.message); }
 }
 async function bkPreview(i) {
-  const b = bkList[i]; bkCur = b.id;
+  const b = bkList[i]; bkCur = b.id; bkV = null;
   const box = $('#bk-pv'); box.innerHTML = '<p class="mut">Leyendo el backup...</p>';
   try {
     const p = await api(`/api/servers/${cur}/backups/preview?f=${encodeURIComponent(b.id)}`), l = p.level || {};
@@ -879,7 +879,7 @@ async function bkPreview(i) {
         ${l.last_played ? `<br><span class="mut">Última vez jugado: ${new Date(l.last_played).toLocaleString()}</span>` : ''}</p>`}
       <b>Jugadores en este backup</b> ${p.players.length ? p.players.map(u => `<a data-u="${esc(u.uuid)}" onclick="bkPlayer(${i}, this.dataset.u, this.textContent)" style="margin-right:10px">${esc(u.name)}</a>`).join('') : '<span class="mut">ninguno</span>'}
       <div id="bk-pl"></div>
-      <div style="margin-top:10px">${p.has_map ? `<button type="button" onclick="bkMap(${i})">Ver mapa del mundo</button> <span class="mut">vista desde arriba alrededor del spawn, sin extraer nada</span>` : '<span class="mut">Sin mapa: no encuentro regiones del overworld en el backup.</span>'}</div>
+      <div style="margin-top:10px">${p.has_map ? `<button type="button" onclick="bkMap(${i})">Ver mapa del mundo</button> <span class="mut">vista desde arriba, se arrastra y se hace zoom con la rueda; no extrae nada</span>` : '<span class="mut">Sin mapa: no encuentro regiones del overworld en el backup.</span>'}</div>
       <div id="bk-map"></div></div>`;
     box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
@@ -916,30 +916,102 @@ function bkBlockColor(name) {
   })();
   bkCol.set(name, t); return t;
 }
-async function bkMap(i, cx, cz) {
-  const box = $('#bk-map'); box.innerHTML = '<p class="mut">Leyendo las regiones y dibujando el mapa (puede tardar unos segundos)...</p>';
+// Visor del mapa: se arrastra, se hace zoom con la rueda y las regiones (512x512 bloques) se cargan según se miran.
+let bkV = null;
+async function bkMap(i) {
+  const f = bkList[i].id, box = $('#bk-map');
+  box.innerHTML = '<p class="mut">Preparando el mapa...</p>';
+  let info;
+  try { info = await api(`/api/servers/${cur}/backups/mapinfo?f=${encodeURIComponent(f)}`); } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!info.regions.length) { box.innerHTML = '<p class="mut">Ese backup no tiene regiones del overworld.</p>'; return; }
+  const W = Math.max(320, Math.min(1100, $('#tab').clientWidth - 24)), H = Math.round(Math.min(W * 0.62, 640));
+  const v = bkV = {f, info, W, H, tiles: new Map(), scale: 1, cx: info.spawn[0], cz: info.spawn[1], busy: 0, all: false, queue: [], regs: new Set(info.regions.map(r => r.join(',')))};
+  const over = info.players.filter(p => p.pos && p.pos.length === 3 && /overworld$/.test(p.dimension || 'overworld')), other = info.players.filter(p => !over.includes(p));
+  box.innerHTML = `<div style="margin:8px 0"><button type="button" onclick="bkFit()">Ver todo</button> <button type="button" id="bk-all" onclick="bkLoadAll()">Renderizar todo</button>
+      <button type="button" onclick="bkZoom(2)">+</button> <button type="button" onclick="bkZoom(0.5)">−</button> <span id="bk-st" class="mut"></span></div>
+    <canvas id="bk-cv" width="${W}" height="${H}" style="width:${W}px;height:${H}px;max-width:100%;border:1px solid #333;cursor:grab;touch-action:none"></canvas>
+    <div id="bk-xy" class="mut" style="min-height:18px"></div>
+    <div style="margin-top:4px"><b>Última posición de los jugadores</b> ${over.map(p => `<a data-x="${p.pos[0]}" data-z="${p.pos[2]}" onclick="bkGo(+this.dataset.x, +this.dataset.z)" style="margin-right:12px">${esc(p.name)} (${Math.round(p.pos[0])}, ${Math.round(p.pos[2])})</a>`).join('') || '<span class="mut">ninguno en el overworld</span>'}
+      ${other.length ? `<br><span class="mut">En otra dimensión: ${other.map(p => esc(p.name) + ' → ' + esc((p.dimension || '?').replace('minecraft:', '')) + (p.pos && p.pos.length === 3 ? ' (' + p.pos.map(Math.round).join(', ') + ')' : '')).join(' · ')}</span>` : ''}</div>`;
+  const cv = $('#bk-cv'); v.cv = cv; v.ctx = cv.getContext('2d');
+  let drag = null;
+  cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); drag = {x: e.clientX, y: e.clientY, cx: v.cx, cz: v.cz}; cv.style.cursor = 'grabbing'; };
+  cv.onpointerup = () => { drag = null; cv.style.cursor = 'grab'; };
+  cv.onpointermove = e => {
+    const r = cv.getBoundingClientRect(), k = v.W / r.width;
+    if (drag) { v.cx = drag.cx - (e.clientX - drag.x) * k / v.scale; v.cz = drag.cz - (e.clientY - drag.y) * k / v.scale; bkRedraw(); }
+    const [x, z] = [Math.floor(v.cx + ((e.clientX - r.left) * k - v.W / 2) / v.scale), Math.floor(v.cz + ((e.clientY - r.top) * k - v.H / 2) / v.scale)];
+    const t = v.tiles.get((x >> 9) + ',' + (z >> 9)), o = ((z & 511) * 512) + (x & 511);
+    $('#bk-xy').textContent = `x ${x}, z ${z}` + (t && t.blocks ? (t.blocks[o] ? ` · ${t.pal[t.blocks[o]].replace('minecraft:', '')} (y ${t.hts[o]})` : ' · sin generar') : '');
+  };
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = cv.getBoundingClientRect(), k = v.W / r.width, mx = (e.clientX - r.left) * k, mz = (e.clientY - r.top) * k;
+    const wx = v.cx + (mx - v.W / 2) / v.scale, wz = v.cz + (mz - v.H / 2) / v.scale;
+    v.scale = Math.max(0.0625, Math.min(8, v.scale * (e.deltaY < 0 ? 1.25 : 0.8)));
+    v.cx = wx - (mx - v.W / 2) / v.scale; v.cz = wz - (mz - v.H / 2) / v.scale; bkRedraw();
+  }, {passive: false});
+  bkRedraw();
+}
+function bkZoom(f) { if (!bkV) return; bkV.scale = Math.max(0.0625, Math.min(8, bkV.scale * f)); bkRedraw(); }
+function bkGo(x, z) { if (!bkV) return; bkV.cx = x; bkV.cz = z; bkV.scale = Math.max(bkV.scale, 2); bkRedraw(); }
+function bkFit() {
+  const v = bkV; if (!v) return;
+  const rs = v.info.regions, x0 = Math.min(...rs.map(r => r[0])) * 512, x1 = (Math.max(...rs.map(r => r[0])) + 1) * 512, z0 = Math.min(...rs.map(r => r[1])) * 512, z1 = (Math.max(...rs.map(r => r[1])) + 1) * 512;
+  v.scale = Math.max(0.0625, Math.min(8, Math.min(v.W / (x1 - x0), v.H / (z1 - z0)) * 0.95)); v.cx = (x0 + x1) / 2; v.cz = (z0 + z1) / 2; bkRedraw();
+}
+function bkLoadAll() {
+  const v = bkV; if (!v) return;
+  v.all = !v.all; $('#bk-all').textContent = v.all ? 'Parar' : 'Renderizar todo'; bkRedraw();
+}
+function bkRedraw() {
+  const v = bkV; if (!v) return;
+  cancelAnimationFrame(v.raf); v.raf = requestAnimationFrame(() => bkPaint(v));
+}
+function bkPaint(v) {
+  const g = v.ctx, s = v.scale;
+  g.fillStyle = '#181a1d'; g.fillRect(0, 0, v.W, v.H); g.imageSmoothingEnabled = s < 1;
+  const sx = x => (x - v.cx) * s + v.W / 2, sz = z => (z - v.cz) * s + v.H / 2;
+  const rx0 = Math.floor((v.cx - v.W / 2 / s) / 512), rx1 = Math.floor((v.cx + v.W / 2 / s) / 512), rz0 = Math.floor((v.cz - v.H / 2 / s) / 512), rz1 = Math.floor((v.cz + v.H / 2 / s) / 512);
+  const want = [];
+  for (let rz = rz0; rz <= rz1; rz++) for (let rx = rx0; rx <= rx1; rx++) {
+    const k = rx + ',' + rz; if (!v.regs.has(k)) continue;
+    const t = v.tiles.get(k);
+    if (t && t.cv) g.drawImage(t.cv, sx(rx * 512), sz(rz * 512), 512 * s, 512 * s);
+    else { g.fillStyle = '#23272c'; g.fillRect(sx(rx * 512), sz(rz * 512), 512 * s, 512 * s); if (!t) want.push([rx, rz, k]); }
+    if (s >= 0.25) { g.strokeStyle = 'rgba(255,255,255,.12)'; g.strokeRect(sx(rx * 512) + .5, sz(rz * 512) + .5, 512 * s, 512 * s); }
+  }
+  // spawn y jugadores (última posición guardada en el backup)
+  const dot = (x, z, col, label) => { const px = sx(x), pz = sz(z); g.beginPath(); g.arc(px, pz, 5, 0, 7); g.fillStyle = col; g.fill(); g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke();
+    if (label) { g.font = '12px sans-serif'; g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(label, px + 8, pz + 4); g.fillStyle = '#fff'; g.fillText(label, px + 8, pz + 4); } };
+  dot(v.info.spawn[0], v.info.spawn[1], '#4aa3ff', 'spawn');
+  for (const p of v.info.players) if (p.pos && p.pos.length === 3 && /overworld$/.test(p.dimension || 'overworld')) dot(p.pos[0], p.pos[2], '#ff4d4d', p.name);
+  const all = v.info.regions.length, done = [...v.tiles.values()].filter(t => t.cv).length;
+  $('#bk-st').textContent = `${done}/${all} regiones dibujadas${v.busy ? ' · cargando...' : ''}`;
+  // cola: primero lo que se ve (las más cercanas al centro), luego, si se pidió, todo el resto
+  want.sort((a, b) => Math.hypot(a[0] * 512 + 256 - v.cx, a[1] * 512 + 256 - v.cz) - Math.hypot(b[0] * 512 + 256 - v.cx, b[1] * 512 + 256 - v.cz));
+  const todo = want.map(w => w.slice());
+  if (v.all) for (const r of v.info.regions) if (!v.tiles.has(r.join(','))) todo.push([r[0], r[1], r.join(',')]);
+  for (const [rx, rz, k] of todo) { if (v.busy >= 2) break; if (!v.tiles.has(k)) bkLoadTile(v, rx, rz, k); }
+}
+async function bkLoadTile(v, rx, rz, k) {
+  v.tiles.set(k, {}); v.busy++;
   try {
-    const q = cx != null ? `&cx=${cx}&cz=${cz}` : '';
-    const m = await api(`/api/servers/${cur}/backups/map?f=${encodeURIComponent(bkList[i].id)}&r=8${q}`);
-    const dec = b64 => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k); return u.buffer; };
-    const blocks = new Uint16Array(dec(m.blocks)), hts = new Int16Array(dec(m.heights)), W = m.w;
-    const cols = await Promise.all(m.palette.map(n => n ? bkBlockColor(n) : null));
-    const cv = document.createElement('canvas'); cv.width = cv.height = W; const g = cv.getContext('2d'), img = g.createImageData(W, W);
-    for (let z = 0; z < W; z++) for (let x = 0; x < W; x++) {
-      const o = z * W + x, c = cols[blocks[o]], q4 = o * 4;
-      if (!c) { img.data[q4] = img.data[q4 + 1] = img.data[q4 + 2] = 24; img.data[q4 + 3] = 255; continue; }
-      const north = z > 0 && blocks[o - W] ? hts[o - W] : hts[o], sh = Math.max(0.65, Math.min(1.25, 1 + (hts[o] - north) * 0.07));  // sombreado como en los mapas del juego
-      img.data[q4] = Math.min(255, c[0] * sh); img.data[q4 + 1] = Math.min(255, c[1] * sh); img.data[q4 + 2] = Math.min(255, c[2] * sh); img.data[q4 + 3] = 255;
+    const d = await api(`/api/servers/${cur}/backups/maptile?f=${encodeURIComponent(v.f)}&rx=${rx}&rz=${rz}`);
+    if (bkV !== v) return;
+    const dec = b64 => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let q = 0; q < bin.length; q++) u[q] = bin.charCodeAt(q); return u.buffer; };
+    const blocks = new Uint16Array(dec(d.blocks)), hts = new Int16Array(dec(d.heights)), cols = await Promise.all(d.palette.map(n => n ? bkBlockColor(n) : null));
+    const cv = document.createElement('canvas'); cv.width = cv.height = 512; const g = cv.getContext('2d'), img = g.createImageData(512, 512), px = img.data;
+    for (let z = 0; z < 512; z++) for (let x = 0; x < 512; x++) {
+      const o = z * 512 + x, c = cols[blocks[o]], q = o * 4;
+      if (!c) continue;  // transparente: sin generar
+      const north = z > 0 && blocks[o - 512] ? hts[o - 512] : hts[o], sh = Math.max(0.65, Math.min(1.25, 1 + (hts[o] - north) * 0.07));  // sombreado como en los mapas del juego
+      px[q] = Math.min(255, c[0] * sh); px[q + 1] = Math.min(255, c[1] * sh); px[q + 2] = Math.min(255, c[2] * sh); px[q + 3] = 255;
     }
     g.putImageData(img, 0, 0);
-    const zoom = Math.max(1, Math.floor(Math.min(720, $('#tab').clientWidth - 40) / W));
-    box.innerHTML = `<p class="mut" style="margin:8px 0">${m.chunks} chunks · x ${m.x0} a ${m.x0 + W}, z ${m.z0} a ${m.z0 + W} · centrado en ${m.spawn.join(', ')} (spawn) · pasa el ratón para ver las coordenadas · clic para centrar el mapa ahí</p>
-      <canvas id="bk-cv" width="${W}" height="${W}" style="width:${W * zoom}px;height:${W * zoom}px;image-rendering:pixelated;border:1px solid #333;cursor:crosshair"></canvas><div id="bk-xy" class="mut"></div>`;
-    const dst = $('#bk-cv'); dst.getContext('2d').drawImage(cv, 0, 0);
-    const pos = e => { const r = dst.getBoundingClientRect(); return [m.x0 + Math.floor((e.clientX - r.left) / r.width * W), m.z0 + Math.floor((e.clientY - r.top) / r.height * W)]; };
-    dst.onmousemove = e => { const [x, z] = pos(e), o = (z - m.z0) * W + (x - m.x0); $('#bk-xy').textContent = `x ${x}, z ${z}` + (blocks[o] ? ` · ${m.palette[blocks[o]].replace('minecraft:', '')} (y ${hts[o]})` : ' · sin generar'); };
-    dst.onclick = e => { const [x, z] = pos(e); bkMap(i, x, z); };
-  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    v.tiles.set(k, {cv, blocks, hts, pal: d.palette});
+  } catch (e) { if (bkV === v) v.tiles.set(k, {err: e.message}); }
+  finally { v.busy--; if (bkV === v) bkRedraw(); }
 }
 
 // ---------- servidor «cerrado»
