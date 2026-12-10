@@ -979,6 +979,220 @@ def icon(server, ns, name):
     return Response(data, mimetype="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
+# ---------------------------------------------------------------- modelos 3D de los bloques
+# El navegador dibuja el icono en 3D (vista isométrica de la pantalla de inventario del juego) a partir del modelo del item:
+# aquí se resuelve ese modelo (definición del item -> model json -> cadena de "parent", con las texturas ya resueltas)
+# buscándolo en los jars de los mods, en "assets_jars" y, para vanilla, descargándolo (se guarda en data/icons/_a).
+ASSET_REL_RE = re.compile(r"^[a-z0-9_./-]+$")
+_jar_all, _model_cache = {}, {}
+GUI_DEFAULT = {"rotation": [30, 225, 0], "translation": [0, 0, 0], "scale": [0.625, 0.625, 0.625]}
+
+
+def jar_all_names(path):
+    mt = path.stat().st_mtime
+    c = _jar_all.get(str(path))
+    if c and c[0] == mt:
+        return c[1]
+    with zipfile.ZipFile(path) as z:
+        names = {n for n in z.namelist() if n.startswith("assets/")}
+    _jar_all[str(path)] = (mt, names)
+    return names
+
+
+def asset_bytes(server, ns, rel):
+    """Un archivo de assets/<ns>/<rel> (modelo o textura): caché -> jars de mods y assets_jars -> descarga (solo vanilla)."""
+    if not (ICON_RE.match(ns) and ASSET_REL_RE.match(rel) and ".." not in rel):
+        return None
+    f = ICONS / "_a" / ns / rel
+    if f.is_file():
+        return f.read_bytes()
+    want = f"assets/{ns}/{rel}"
+    jars = []
+    mods_dir = ROOT / server / "mods"
+    if mods_dir.is_dir():
+        jars += sorted(mods_dir.glob("*.jar"))
+    jars += [Path(x) for x in CFG.get("assets_jars", []) if Path(x).is_file()]
+    for jar in jars:
+        try:
+            if want in jar_all_names(jar):
+                with zipfile.ZipFile(jar) as z:
+                    return z.read(want)
+        except Exception:
+            continue
+    if ns != "minecraft":
+        return None
+    miss = ICONS / "_a" / ns / (rel + ".miss")
+    if miss.is_file() and time.time() - miss.stat().st_mtime < 6 * 3600:
+        return None
+    v = assets_version(server)
+    if not v:
+        return None
+    try:
+        data = _get(f"{ASSETS_REPO}/{v}/assets/minecraft/{rel}")
+    except urllib.error.HTTPError:
+        miss.parent.mkdir(parents=True, exist_ok=True)
+        miss.touch()
+        return None
+    except Exception:
+        return None
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(data)
+    return data
+
+
+def asset_json(server, ns, rel):
+    raw = asset_bytes(server, ns, rel)
+    if not raw:
+        return None
+    try:
+        j = json.loads(raw.decode("utf-8-sig"))
+        return j if isinstance(j, dict) else None
+    except Exception:
+        return None
+
+
+def split_ref(ref, default="minecraft"):
+    ref = str(ref)
+    ns, _, path = ref.rpartition(":")
+    return (ns or default), path
+
+
+def pick_item_model(node, depth=0):
+    """Del árbol de una definición de item (items/<id>.json, 1.21.4+) saca un modelo: el de por defecto de cada tipo."""
+    if not isinstance(node, dict) or depth > 8:
+        return None
+    t = str(node.get("type", "")).replace("minecraft:", "")
+    if t == "model":
+        return node.get("model")
+    if t == "special":
+        return node.get("base")
+    if t == "composite":
+        for m in node.get("models") or []:
+            r = pick_item_model(m, depth + 1)
+            if r:
+                return r
+        return None
+    cands = []
+    if t == "condition":
+        cands = [node.get("on_false"), node.get("on_true")]
+    elif t == "select":
+        cands = [node.get("fallback")] + [c.get("model") for c in node.get("cases") or [] if isinstance(c, dict)]
+    elif t == "range_dispatch":
+        cands = [node.get("fallback")] + [c.get("model") for c in node.get("entries") or [] if isinstance(c, dict)]
+    else:
+        cands = [node.get("fallback")]
+    for c in cands:
+        r = pick_item_model(c, depth + 1)
+        if r:
+            return r
+    return None
+
+
+def resolve_model(server, ref, depth=0):
+    """Resuelve un modelo siguiendo "parent": {textures, elements, display, gui_light, builtin}. Lo del hijo manda sobre lo del padre."""
+    ns, path = split_ref(ref)
+    if depth > 12:
+        return None
+    if path in ("builtin/generated", "builtin/entity", "builtin/missing", "builtin/compass", "builtin/clock"):
+        return {"textures": {}, "elements": None, "display": {}, "gui_light": None, "builtin": path.split("/")[1]}
+    j = asset_json(server, ns, f"models/{path}.json")
+    if j is None:
+        return None
+    par = j.get("parent")
+    base = resolve_model(server, par, depth + 1) if par else {"textures": {}, "elements": None, "display": {}, "gui_light": None, "builtin": None}
+    if base is None:
+        return None
+    out = {"textures": dict(base["textures"]), "elements": base["elements"], "display": dict(base["display"]),
+           "gui_light": base["gui_light"], "builtin": base["builtin"]}
+    if isinstance(j.get("textures"), dict):
+        for k, v in j["textures"].items():
+            if isinstance(v, dict):  # formato nuevo: {"sprite": "ns:ruta", "force_translucent": true}
+                v = v.get("sprite")
+            if isinstance(v, str):
+                out["textures"][k] = v
+    if isinstance(j.get("elements"), list):
+        out["elements"] = j["elements"]
+    if isinstance(j.get("display"), dict):
+        for k, v in j["display"].items():
+            if isinstance(v, dict):
+                out["display"][k] = {**out["display"].get(k, {}), **v}
+    if j.get("gui_light") in ("front", "side"):
+        out["gui_light"] = j["gui_light"]
+    if j.get("loader"):  # geometrías propias de un mod (obj, multipart...): no sabemos dibujarlas
+        out["builtin"] = out["builtin"] or "loader"
+    return out
+
+
+def deref_texture(tex, textures):
+    """"#side" -> "mod:block/side" siguiendo las variables; None si no se resuelve."""
+    for _ in range(12):
+        if not isinstance(tex, str):
+            return None
+        if tex.startswith("#"):
+            tex = textures.get(tex[1:])
+            continue
+        ns, path = split_ref(tex)
+        return f"{ns}:{path}"
+    return None
+
+
+def item_model(server, ns, name):
+    """Descripción del modelo de un item para dibujarlo en 3D en el navegador (o {"kind": "flat"} si es plano o no se sabe)."""
+    key = (server, ns, name)
+    hit = _model_cache.get(key)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    ref = None
+    d = asset_json(server, ns, f"items/{name}.json")
+    if d:
+        ref = pick_item_model(d.get("model"))
+    if not ref:
+        ref = f"{ns}:item/{name}" if asset_bytes(server, ns, f"models/item/{name}.json") else f"{ns}:block/{name}"
+    res = {"kind": "flat"}
+    try:
+        m = resolve_model(server, ref)
+        if m and m["elements"] and not m["builtin"]:
+            faces_tex, elements = set(), []
+            for e in m["elements"][:64]:
+                if not (isinstance(e, dict) and isinstance(e.get("from"), list) and isinstance(e.get("to"), list)):
+                    continue
+                faces = {}
+                for fn, fd in (e.get("faces") or {}).items():
+                    if fn not in ("north", "south", "east", "west", "up", "down") or not isinstance(fd, dict):
+                        continue
+                    tx = deref_texture(fd.get("texture"), m["textures"])
+                    if not tx:
+                        continue
+                    faces_tex.add(tx)
+                    faces[fn] = {"tex": tx, "uv": fd.get("uv"), "rot": fd.get("rotation", 0), "tint": fd.get("tintindex")}
+                if faces:
+                    elements.append({"from": e["from"], "to": e["to"], "rotation": e.get("rotation"), "shade": e.get("shade", True), "faces": faces})
+            if elements:
+                gui = {**GUI_DEFAULT, **(m["display"].get("gui") or {})}
+                res = {"kind": "model", "elements": elements, "gui": gui, "light": m["gui_light"] or "side"}
+    except Exception as e:
+        print("modelo 3D:", ns, name, e, flush=True)
+    _model_cache[key] = (time.time(), res)
+    return res
+
+
+@app.get("/api/model/<server>/<ns>/<name>.json")
+def model_json(server, ns, name):
+    server_dir(server)
+    if not (ICON_RE.match(ns) and ICON_RE.match(name)):
+        abort(400)
+    return jsonify(item_model(server, ns, name))
+
+
+@app.get("/api/tex/<server>/<ns>/<path:rel>.png")
+def texture_png(server, ns, rel):
+    server_dir(server)
+    data = asset_bytes(server, ns, f"textures/{rel}.png")
+    if not data:
+        abort(404, "sin textura")
+    return Response(data, mimetype="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
 # ================================================================ mods + configs
 def norm(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())

@@ -776,7 +776,7 @@ function grid(items, slots, cols) {
     const it = by[s]; if (!it) return '<div class="cell"></div>';
     const [ns, nm] = it.id.includes(':') ? it.id.split(':') : ['minecraft', it.id];
     return `<div class="cell${it.bp ? ' bp' : ''}"${it.bp ? ` data-bp="${esc(it.bp)}" onclick="showBackpack(this.dataset.bp)"` : ''} title="${esc(it.id + (it.count > 1 ? ' x' + it.count : '') + (it.extra ? '\n' + it.extra : ''))}">`
-      + `<img src="/api/icon/${encodeURIComponent(cur)}/${encodeURIComponent(ns)}/${encodeURIComponent(nm)}.png" loading="lazy" onerror="this.remove();this.nextElementSibling.style.display=''">`
+      + `<img data-i3="${esc(cur + '|' + ns + '|' + nm)}" onerror="this.remove();this.nextElementSibling.style.display=''">`
       + `<span class="t" style="display:none">${esc(nm.replace(/_/g, ' '))}</span>${it.count > 1 ? `<b>${it.count}</b>` : ''}</div>`;
   }).join('')}</div>`;
 }

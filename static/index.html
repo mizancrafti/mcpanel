@@ -81,6 +81,7 @@
   .grid { display:grid; gap:3px; margin:6px 0 12px; max-width:640px; }
   .cell { aspect-ratio:1/1; min-height:44px; border:1px solid var(--bd); background:#0f1114; position:relative; overflow:hidden; display:flex; align-items:center; justify-content:center; text-align:center; padding:2px; }
   .cell img { width:72%; height:72%; image-rendering:pixelated; object-fit:cover; object-position:top; }
+  .cell img.i3 { width:86%; height:86%; image-rendering:auto; object-fit:contain; object-position:center; }
   #log.hide-rc .rc { display:none; }
   .cell.bp { cursor:pointer; outline:1px solid var(--ac); outline-offset:-1px; } .bpbox { border-top:1px solid var(--bd); margin-top:8px; padding-top:8px; }
   .cell .t { font-size:10px; line-height:1.1; word-break:break-word; }
@@ -136,6 +137,7 @@
   <aside><div id="servers"></div></aside>
   <section id="main"><p class="mut">Elige un servidor.</p></section>
 </main>
+<script src="/static/icon3d.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
