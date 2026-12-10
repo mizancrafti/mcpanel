@@ -163,14 +163,14 @@ if [ -z "$DESTDIR" ]; then
 fi
 
 # scripts de apagado/arranque de los servidores
-say "instalando mc-rcon, mc-stop.sh y mc-prestart.sh en $D/usr/local/bin"
+say "instalando mc-rcon, mc-stop.sh, mc-prestart.sh, mc-log y mc-discord en $D/usr/local/bin"
 install -d "$D/usr/local/bin"
 for f in mc-rcon mc-stop.sh mc-prestart.sh; do
     if [ -f "$D/usr/local/bin/$f" ] && ! cmp -s "$HERE/scripts/$f" "$D/usr/local/bin/$f"; then
         cp -a "$D/usr/local/bin/$f" "$D/usr/local/bin/$f.bak"; say "  $f cambia: la versión anterior queda en $f.bak"
     fi
 done
-install -m 755 "$HERE"/scripts/mc-rcon "$HERE"/scripts/mc-stop.sh "$HERE"/scripts/mc-prestart.sh "$HERE"/scripts/mc-log "$D/usr/local/bin/"
+install -m 755 "$HERE"/scripts/mc-rcon "$HERE"/scripts/mc-stop.sh "$HERE"/scripts/mc-prestart.sh "$HERE"/scripts/mc-log "$HERE"/scripts/mc-discord "$D/usr/local/bin/"
 
 say "instalando el actualizador (botón «Actualizar» del panel) y la versión instalada"
 sed -e "s|@DIR@|$DIR|g" -e "s|@REPO@|${MCPANEL_REPO:-mizancrafti/mcpanel}|g" -e "s|@BRANCH@|${MCPANEL_BRANCH:-main}|g" \

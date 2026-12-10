@@ -1409,6 +1409,8 @@ def command(name):
         out = server_rcon(name, cmd)
         if announced:  # tellraw no queda en latest.log: se anota en logs/panel.log
             panel_log(name, "panel", announced)
+        if m:  # y el say también sale en el chat de Discord (si está activado)
+            discord_chat_async(name, tag or "[Rcon]", m.group(1))
         return jsonify(output=out)
     except Exception as e:
         return jsonify(error=str(e)), 500
@@ -1652,6 +1654,8 @@ DISCORD_DEFAULT = {
     "closed_text": "# 🔴 SERVIDOR CERRADO", "closed_media": False, "playerlist_style": "columns", "playerlist_max": 40,
     "address_style": "block", "divider_scale": 100, "divider_px": {}, "uptime_style": "relative", "thumbnail_mode": "server", "thumbnail": "", "image": "", "footer": "MC Panel", "timestamp": True, "address": "", "offline_text": "—",
     "tps_command": "", "webhook_name": "", "webhook_avatar_mode": "server", "webhook_avatar": "",
+    # chat: lo que el panel difunde con tellraw (say de la consola y avisos de la cuenta atrás) también sale en Discord
+    "chat_relay": False, "chat_channel_id": "", "chat_format": "📢 **{tag}** {message}",
 }
 _dlock = threading.RLock()
 _dfile = lambda: DATA / "discord.json"
@@ -1717,6 +1721,8 @@ def dsan(inp, base=None):
     if out["playerlist_style"] not in ("columns", "lines", "inline"):
         out["playerlist_style"] = "columns"
     out["channel_id"] = re.sub(r"\D", "", out["channel_id"])[:25]
+    out["chat_channel_id"] = re.sub(r"\D", "", out["chat_channel_id"])[:25]
+    out["chat_format"] = out["chat_format"].strip() or DISCORD_DEFAULT["chat_format"]
     for k in ("color_on", "color_off", "color_starting", "color_stopping"):
         if not re.match(r"^#[0-9a-fA-F]{6}$", out[k]):
             out[k] = DISCORD_DEFAULT[k]
@@ -2095,6 +2101,7 @@ def discord_get(name):
     server_dir(name)
     rec = dload().get(name, {})
     return jsonify(cfg=dcfg(name), glyph_px=rec.get("glyph_px", {}), calibrating=bool(rec.get("calib")), token_set=bool(rec.get("token")), webhook_set=bool(rec.get("webhook_url")),
+                   chat_webhook_set=bool(rec.get("chat_webhook_url")),
                    message_id=rec.get("message_id"), last_error=rec.get("last_error"), last_ok=rec.get("last_ok"),
                    placeholders=[{"name": n, "desc": d} for n, d in DC_VARS])
 
@@ -2115,8 +2122,23 @@ def discord_put(name):
         ch["webhook_url"] = hook
     if body.get("clear_webhook"):
         ch["webhook_url"] = ""
+    chook = str(body.get("chat_webhook_url", "")).strip()
+    if chook:
+        if not WEBHOOK_RE.match(chook):
+            return jsonify(error="la URL del webhook del chat no es válida"), 400
+        ch["chat_webhook_url"] = chook
+    if body.get("clear_chat_webhook"):
+        ch["chat_webhook_url"] = ""
     dmutate(name, **ch)
     return jsonify(ok=True)
+
+
+@app.post("/api/servers/<name>/discord/chat-test")
+def discord_chat_test(name):
+    """Manda un mensaje de prueba al canal de chat con los ajustes guardados."""
+    server_dir(name)
+    ok, msg = discord_chat_send(name, CFG.get("say_tag", "[server]"), "Mensaje de prueba del panel", force=True)
+    return (jsonify(ok=True, message=msg) if ok else (jsonify(error=msg), 502))
 
 
 _prev_cache = {}
@@ -2162,6 +2184,54 @@ def discord_target(name, cfg):
         raise RuntimeError("falta el token del bot o el ID del canal")
     base = f"https://discord.com/api/v10/channels/{cfg['channel_id']}/messages"
     return base, rec["token"], lambda mid: f"{base}/{mid}", ""
+
+
+def chat_target(name, cfg):
+    """(url, token) para mandar un mensaje de chat: bot -> canal de chat (o el del estado); webhook -> el del chat (o el del estado)."""
+    rec = dload().get(name, {})
+    if cfg["mode"] == "webhook":
+        hook = rec.get("chat_webhook_url") or rec.get("webhook_url", "")
+        if not WEBHOOK_RE.match(hook or ""):
+            raise RuntimeError("falta la URL del webhook (o no es válida)")
+        return hook, None
+    ch = cfg["chat_channel_id"] or cfg["channel_id"]
+    if not rec.get("token") or not ch:
+        raise RuntimeError("falta el token del bot o el ID del canal de chat")
+    return f"https://discord.com/api/v10/channels/{ch}/messages", rec["token"]
+
+
+def chat_text(cfg, name, tag, message):
+    """Aplica el formato del chat: {tag}, {message}, {server}; quita los códigos de color §."""
+    clean = lambda t: re.sub("§.", "", str(t))
+    txt = cfg["chat_format"].replace("{tag}", clean(tag)).replace("{message}", clean(message)).replace("{server}", name)
+    return txt[:2000]
+
+
+def discord_chat_send(name, tag, message, force=False):
+    """Manda al canal de chat de Discord un say / aviso del panel. Devuelve (ok, texto)."""
+    cfg = dcfg(name)
+    if not (cfg["chat_relay"] or force):
+        return True, "desactivado"
+    try:
+        url, tok = chat_target(name, cfg)
+        body = {"content": chat_text(cfg, name, tag, message), "allowed_mentions": {"parse": []}}
+        if cfg["mode"] == "webhook" and cfg["webhook_name"]:
+            body["username"] = cfg["webhook_name"][:80]
+        code, j = discord_req("POST", url, tok, body)
+        if code in (200, 204):
+            return True, "enviado"
+        return False, j.get("message") or f"HTTP {code}"
+    except Exception as e:
+        return False, str(e)
+
+
+def discord_chat_async(name, tag, message):
+    """Sin esperar a Discord: el say de la consola no debe tardar más por esto."""
+    def run():
+        ok, msg = discord_chat_send(name, tag, message)
+        if not ok:
+            print(f"discord chat ({name}): {msg}", flush=True)
+    threading.Thread(target=run, daemon=True).start()
 
 
 def cal_delete(name, cfg):

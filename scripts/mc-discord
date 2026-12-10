@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Manda un aviso al chat de Discord con los mismos ajustes que el panel (pestaña «Status Discord» -> Chat).
+Lo usa mc-stop.sh para que la cuenta atrás del cierre salga también en Discord, igual que un say de la consola.
+No hace nada si el chat de Discord no está activado para ese servidor, y nunca hace fallar al cierre.
+
+Uso:  mc-discord <carpeta-del-servidor> <etiqueta> <texto...>      p. ej.  mc-discord survival "[server]" "Reiniciando en 30 segundos..."
+Lee <panel>/data/discord.json (el panel en /opt/mcpanel; MCPANEL_DIR o MCPANEL_DATA lo cambian). Debe poder leerlo el usuario del servidor
+(con install.sh --user es el mismo del panel).
+"""
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+WEBHOOK_RE = re.compile(r"^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+$")
+UA = "DiscordBot (https://github.com/mizancrafti/mcpanel, 1.0)"
+DEFAULT_FORMAT = "📢 **{tag}** {message}"
+
+
+def load(name):
+    base = os.environ.get("MCPANEL_DATA") or os.path.join(os.environ.get("MCPANEL_DIR", "/opt/mcpanel"), "data")
+    with open(os.path.join(base, "discord.json"), encoding="utf-8") as fh:
+        return json.load(fh).get(name) or {}
+
+
+def main(argv):
+    if len(argv) < 4 or argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 2
+    name, tag, message = argv[1], argv[2], " ".join(argv[3:])
+    try:
+        rec = load(name)
+    except (OSError, ValueError) as e:
+        print(f"mc-discord: no puedo leer los ajustes de Discord: {e}", file=sys.stderr)
+        return 0
+    cfg = rec.get("cfg") or {}
+    if not cfg.get("chat_relay"):
+        return 0
+    clean = lambda t: re.sub("§.", "", str(t))
+    fmt = (cfg.get("chat_format") or "").strip() or DEFAULT_FORMAT
+    body = {"content": fmt.replace("{tag}", clean(tag)).replace("{message}", clean(message)).replace("{server}", name)[:2000],
+            "allowed_mentions": {"parse": []}}
+    headers = {"Content-Type": "application/json", "User-Agent": UA}
+    if cfg.get("mode") == "webhook":
+        url = rec.get("chat_webhook_url") or rec.get("webhook_url") or ""
+        if not WEBHOOK_RE.match(url):
+            print("mc-discord: falta la URL del webhook", file=sys.stderr)
+            return 0
+        if cfg.get("webhook_name"):
+            body["username"] = str(cfg["webhook_name"])[:80]
+    else:
+        ch = re.sub(r"\D", "", str(cfg.get("chat_channel_id") or cfg.get("channel_id") or ""))
+        if not rec.get("token") or not ch:
+            print("mc-discord: falta el token del bot o el ID del canal", file=sys.stderr)
+            return 0
+        url = f"https://discord.com/api/v10/channels/{ch}/messages"
+        headers["Authorization"] = "Bot " + rec["token"]
+    try:
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=5):
+            pass
+    except urllib.error.HTTPError as e:
+        print(f"mc-discord: Discord respondió HTTP {e.code}", file=sys.stderr)
+    except Exception as e:
+        print(f"mc-discord: {e}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

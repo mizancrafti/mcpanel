@@ -5,6 +5,7 @@
 # Comprobación SIN parar el servidor:   sudo -u minecraft /usr/local/bin/mc-stop.sh --test survival Survival
 # Necesita mc-rcon (cliente RCON incluido, solo usa Python estándar) instalado junto a este script o en /usr/local/bin.
 # El puerto y la contraseña RCON se leen de server.properties: no hay que escribirlos en la unidad.
+# Si el chat de Discord está activado en el panel, los avisos también salen allí (necesita mc-discord, junto a este script o en /usr/local/bin).
 # Variables opcionales (se pueden poner en la unidad con Environment=):
 #   MC_ROOT (/srv/minecraft), MC_UNIT (<carpeta>.service), MC_TAG ([server]), MC_RCON (ruta de mc-rcon),
 #   MC_MSG_30 / MC_MSG_10 / MC_MSG_5 / MC_MSG_CLOSE: textos de los avisos (admiten códigos de color §).
@@ -56,6 +57,15 @@ plog() {
     printf '[%s] [Server thread/INFO]: %s\n' "$(date +%H:%M:%S)" "$(printf '%s' "$1" | sed 's/§.//g')" >> "$ROOT/$DIR/logs/panel.log" 2>/dev/null || true   # sin mc-log: formato sencillo
 }
 
+# Discord: si el chat de Discord está activado en el panel, cada aviso también sale allí (mc-discord lee los ajustes del panel).
+# Va en segundo plano y con límite de tiempo para que Discord nunca retrase el cierre.
+DTOOL=""
+for c in "$HERE/mc-discord" /usr/local/bin/mc-discord; do [ -x "$c" ] && { DTOOL="$c"; break; }; done
+dlog() {
+    [ -n "$DTOOL" ] || return 0
+    ( timeout 8 "$DTOOL" "$DIR" "$TAG" "$1" >/dev/null 2>&1 & ) 2>/dev/null
+}
+
 if [ "$TEST" = 1 ]; then
     echo "== mc-stop.sh --test (no para el servidor) =="
     echo "usuario ......... $(id -un)"
@@ -66,6 +76,7 @@ if [ "$TEST" = 1 ]; then
     echo "rcon.password ... $([ -n "$PASS" ] && echo "definida (${#PASS} caracteres)" || echo 'VACÍA')"
     echo "mc-rcon ........ ${RCON:-NO ENCONTRADO (instálalo junto a mc-stop.sh o en /usr/local/bin)}"
     echo "mc-log ......... ${LOGTOOL:-NO ENCONTRADO (los avisos saldrán en la consola con otro formato que un say)}"
+    echo "mc-discord ..... ${DTOOL:-NO ENCONTRADO (los avisos no saldrán en el chat de Discord)}"
     echo "python3 ......... $(command -v python3 || echo 'NO ENCONTRADO') $(python3 --version 2>&1)"
     echo "MainPID de $UNIT: $(systemctl show -p MainPID --value "$UNIT" 2>&1)"
     echo "--- probando RCON con la orden 'list' (no escribe nada en el chat):"
@@ -91,7 +102,7 @@ stamp "cuenta atrás de $NAME iniciada (RCON $HOST:$PORT)"
 say() {
     local msg="${1//\\/\\\\}"       # escapar \ y " para el JSON
     msg="${msg//\"/\\\"}"
-    rc "tellraw @a {\"text\":\"$TAG $msg\"}" && plog "$TAG $1"
+    rc "tellraw @a {\"text\":\"$TAG $msg\"}" && { plog "$TAG $1"; dlog "$1"; }
 }
 
 MSG_30="${MC_MSG_30:-§cReiniciando en 30 segundos...}"
@@ -112,6 +123,7 @@ empty() {
 if empty; then
     stamp "no hay jugadores conectados: se omite la cuenta atrás"
     plog "$TAG Sin jugadores conectados: cerrando sin cuenta atrás..."
+    dlog "Sin jugadores conectados: cerrando sin cuenta atrás..."
 else
     say "$MSG_30"
     sleep $((20 * S))
