@@ -1322,7 +1322,7 @@ def unpack_bits(data, bits, count):
 
 
 def chunk_surface(ch):
-    """Para cada columna (z*16+x) del chunk: (nombre del bloque de la superficie, y). Solo formato 1.18+."""
+    """Para cada columna (z*16+x) del chunk: (nombre del bloque de la superficie, y, profundidad del agua). Solo formato 1.18+."""
     secs, hm = ch.get("sections"), (ch.get("Heightmaps") or {}).get("WORLD_SURFACE")
     if not secs or not hm:
         return None
@@ -1335,24 +1335,27 @@ def chunk_surface(ch):
     if bits is None:
         return None
     heights = unpack_bits(hm, bits, 256)
+    of = (ch.get("Heightmaps") or {}).get("OCEAN_FLOOR")
+    floor = unpack_bits(of, bits, 256) if of and len(of) == len(hm) else heights  # sin él, profundidad 0
     by, cache, out = {s["Y"]: s for s in secs if isinstance(s.get("Y"), int)}, {}, []
     for i in range(256):
         y = miny + heights[i] - 1
         sec = by.get(y >> 4)
         bs = (sec or {}).get("block_states") or {}
         pal = bs.get("palette") or []
+        dep = min(255, max(0, heights[i] - floor[i]))
         if not pal or heights[i] == 0:
-            out.append((None, y))
+            out.append((None, y, 0))
             continue
         if len(pal) == 1:
-            out.append((pal[0].get("Name"), y))
+            out.append((pal[0].get("Name"), y, dep))
             continue
         k = y >> 4
         if k not in cache:
             cache[k] = unpack_bits(bs.get("data") or [], max(4, (len(pal) - 1).bit_length()), 4096)
         idx = cache[k]
         j = ((y & 15) * 16 + (i // 16)) * 16 + (i % 16)
-        out.append((pal[idx[j]].get("Name") if j < len(idx) and idx[j] < len(pal) else None, y))
+        out.append((pal[idx[j]].get("Name") if j < len(idx) and idx[j] < len(pal) else None, y, dep))
     return out
 
 
@@ -1361,7 +1364,7 @@ def band_columns(args):
     reg, r0, r1 = args
     pal, pidx = [""], {"": 0}
     W = 512
-    blocks, hts = array.array("H", [0]) * ((r1 - r0) * 16 * W), array.array("h", [0]) * ((r1 - r0) * 16 * W)
+    blocks, hts, deps = array.array("H", [0]) * ((r1 - r0) * 16 * W), array.array("h", [0]) * ((r1 - r0) * 16 * W), array.array("B", [0]) * ((r1 - r0) * 16 * W)
     found = 0
     for cz in range(r0, r1):
         for cx in range(32):
@@ -1372,15 +1375,15 @@ def band_columns(args):
             if not col:
                 continue
             found += 1
-            for i, (bn, y) in enumerate(col):
+            for i, (bn, y, dp) in enumerate(col):
                 if bn is None:
                     continue
                 if bn not in pidx:
                     pidx[bn] = len(pal)
                     pal.append(bn)
                 o = ((cz - r0) * 16 + i // 16) * W + cx * 16 + i % 16
-                blocks[o], hts[o] = pidx[bn], y
-    return pal, blocks, hts, found
+                blocks[o], hts[o], deps[o] = pidx[bn], y, dp
+    return pal, blocks, hts, deps, found
 
 
 _pool = None
@@ -1425,8 +1428,8 @@ def region_tile(src, rel, cache_file):
         print("mapa: sin procesos en paralelo:", e, flush=True)
         parts = [band_columns(b) for b in bands]
     pal, pidx = [""], {"": 0}
-    blocks, hts, found = array.array("H"), array.array("h"), 0
-    for ppal, pb, ph, f in parts:
+    blocks, hts, deps, found = array.array("H"), array.array("h"), array.array("B"), 0
+    for ppal, pb, ph, pd, f in parts:
         remap = []
         for n in ppal:
             if n not in pidx:
@@ -1435,9 +1438,10 @@ def region_tile(src, rel, cache_file):
             remap.append(pidx[n])
         blocks.extend(array.array("H", (remap[v] for v in pb)))
         hts.extend(ph)
+        deps.extend(pd)
         found += f
     data = gzip.compress(json.dumps({"palette": pal, "chunks": found, "blocks": base64.b64encode(blocks.tobytes()).decode(),
-                                     "heights": base64.b64encode(hts.tobytes()).decode()}).encode(), 5)
+                                     "heights": base64.b64encode(hts.tobytes()).decode(), "depth": base64.b64encode(deps.tobytes()).decode()}).encode(), 5)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_bytes(data)
     map_cache_prune()
@@ -1445,7 +1449,7 @@ def region_tile(src, rel, cache_file):
 
 
 def map_cache_dir(b):
-    return MAPCACHE / hashlib.sha1(f"{b['id']}|{b['size']}|{b['mtime']}".encode()).hexdigest()[:16]
+    return MAPCACHE / hashlib.sha1(f"v2|{b['id']}|{b['size']}|{b['mtime']}".encode()).hexdigest()[:16]
 
 
 @app.get("/api/servers/<name>/backups/mapinfo")

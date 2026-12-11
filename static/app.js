@@ -970,7 +970,7 @@ function bkBlockColor(name) {
   const fixed = {water: [63, 118, 228], lava: [220, 90, 20], air: null, cave_air: null, void_air: null};
   const t = (async () => {
     if (nm in fixed) return fixed[nm];
-    const tint = /^(grass_block|short_grass|tall_grass|fern|large_fern)$/.test(nm) ? [124, 189, 107] : /leaves$/.test(nm) && !/(cherry|azalea)/.test(nm) ? [72, 181, 24] : null;
+    const tint = /^(grass_block|short_grass|tall_grass|fern|large_fern)$/.test(nm) ? [123, 162, 85] : nm === 'birch_leaves' ? [124, 150, 100] : nm === 'spruce_leaves' ? [95, 135, 105] : /leaves$/.test(nm) && !/(cherry|azalea|flowering)/.test(nm) ? [75, 141, 46] : null;
     for (const path of [`block/${nm}_top`, `block/${nm}`, `block/${nm}_side`, `block/${nm}_front`, `block/${nm.replace(/_(stairs|slab|wall|fence|fence_gate|button|pressure_plate)$/, '')}`, `block/${nm.replace(/_(stairs|slab|wall|fence|fence_gate|button|pressure_plate)$/, '')}_planks`]) {
       const im = await new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = `/api/tex/${encodeURIComponent(cur)}/${encodeURIComponent(ns)}/${path}.png`; });
       if (!im) continue;
@@ -1126,12 +1126,23 @@ async function bkLoadTile(v, rx, rz, k) {
     const d = await api(`/api/servers/${cur}/backups/maptile?f=${encodeURIComponent(v.f)}&rx=${rx}&rz=${rz}`);
     if (bkV !== v) return;
     const dec = b64 => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let q = 0; q < bin.length; q++) u[q] = bin.charCodeAt(q); return u.buffer; };
-    const blocks = new Uint16Array(dec(d.blocks)), hts = new Int16Array(dec(d.heights)), cols = await Promise.all(d.palette.map(n => n ? bkBlockColor(n) : null));
+    const blocks = new Uint16Array(dec(d.blocks)), hts = new Int16Array(dec(d.heights)), dep = d.depth ? new Uint8Array(dec(d.depth)) : new Uint8Array(blocks.length), cols = await Promise.all(d.palette.map(n => n ? bkBlockColor(n) : null));
+    const water = d.palette.map(n => n === 'minecraft:water' || n === 'minecraft:bubble_column');
     const cv = document.createElement('canvas'); cv.width = cv.height = 512; const g = cv.getContext('2d'), img = g.createImageData(512, 512), px = img.data;
+    const cl = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
     for (let z = 0; z < 512; z++) for (let x = 0; x < 512; x++) {
-      const o = z * 512 + x, c = cols[blocks[o]], q = o * 4;
-      if (!c) continue;  // transparente: sin generar
-      const north = z > 0 && blocks[o - 512] ? hts[o - 512] : hts[o], sh = Math.max(0.65, Math.min(1.25, 1 + (hts[o] - north) * 0.07));  // sombreado como en los mapas del juego
+      const o = z * 512 + x, bi = blocks[o], q = o * 4;
+      if (!bi || !cols[bi]) continue;  // transparente: sin generar
+      let c = cols[bi], sh = 1;
+      if (water[bi]) {  // agua: más oscura cuanto más profunda, como en Xaero's
+        const t = Math.min(1, dep[o] / 18); c = [52 + (26 - 52) * t, 76 + (40 - 76) * t, 118 + (76 - 118) * t];
+      } else {  // pendientes: más claro al subir hacia el sur-este y más oscuro al bajar, con las curvas de nivel marcadas
+        const h = hts[o], hn = z > 0 && blocks[o - 512] ? hts[o - 512] : h, hw = x > 0 && blocks[o - 1] ? hts[o - 1] : h;
+        const dn = cl(h - hn, -3, 3), dw = cl(h - hw, -3, 3);
+        sh = 1 + 0.045 * dn + 0.025 * dw; if (dn < 0 || dw < 0) sh *= 0.95;
+        sh *= 1 + (((x * 73856093) ^ (z * 19349663)) & 15) / 15 * 0.04 - 0.02;  // el ligero grano de las texturas
+        sh = cl(sh, 0.72, 1.18);
+      }
       px[q] = Math.min(255, c[0] * sh); px[q + 1] = Math.min(255, c[1] * sh); px[q + 2] = Math.min(255, c[2] * sh); px[q + 3] = 255;
     }
     g.putImageData(img, 0, 0);
