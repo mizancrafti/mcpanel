@@ -1480,7 +1480,47 @@ def bm_hocon_str(x):
     return json.dumps(str(x), ensure_ascii=False)
 
 
-def bm_write_config(root, port, dims, players):
+def bm_claim_markers(owners, dim, q):
+    """Un marcador «shape» por rectángulo de chunks claimeados (se unen los chunks de una fila y las filas iguales seguidas)."""
+    out, n = [], 0
+    for o in owners or []:
+        chunks = o["dims"].get(dim)
+        if not chunks:
+            continue
+        rows = defaultdict(list)
+        for x, z in sorted(set(map(tuple, chunks))):
+            rows[z].append(x)
+        runs = {}
+        for z, xs in rows.items():
+            a = xs[0]
+            for i, x in enumerate(xs):
+                if i + 1 == len(xs) or xs[i + 1] != x + 1:
+                    runs.setdefault((a, x), []).append(z)
+                    if i + 1 < len(xs):
+                        a = xs[i + 1]
+        rects = []
+        for (xa, xb), zs in runs.items():
+            zs.sort()
+            za = zb = zs[0]
+            for z in zs[1:] + [None]:
+                if z is not None and z == zb + 1:
+                    zb = z
+                    continue
+                rects.append((xa, xb, za, zb))
+                if z is not None:
+                    za = zb = z
+        r, g, b = (int(o["color"][i:i + 2], 16) for i in (1, 3, 5))
+        for xa, xb, za, zb in rects:
+            if n >= 5000:
+                return out
+            x0, x1, z0, z1 = xa * 16, (xb + 1) * 16, za * 16, (zb + 1) * 16
+            n += 1
+            out.append(f'      "{o["uuid"][:8]}-{n}": {{ type: "shape", label: {q(o["name"])}, position: {{ x: {x0}, y: 64, z: {z0} }}, shape: [ {{ x: {x0}, z: {z0} }}, {{ x: {x1}, z: {z0} }}, {{ x: {x1}, z: {z1} }}, {{ x: {x0}, z: {z1} }} ], shape-y: 64, line-width: 2, '
+                       f'line-color: {{ r: {r}, g: {g}, b: {b}, a: 0.9 }}, fill-color: {{ r: {r}, g: {g}, b: {b}, a: 0.25 }}, depth-test: false, listed: false, sorting: 0, min-distance: 0, max-distance: 10000000 }}')
+    return out
+
+
+def bm_write_config(root, port, dims, players, claims=None):
     cfg = root / "config"
     (cfg / "maps").mkdir(parents=True, exist_ok=True)
     (cfg / "storages").mkdir(exist_ok=True)
@@ -1496,7 +1536,13 @@ def bm_write_config(root, port, dims, players):
     for i, (mid, (dim, label, sky, amb, caves)) in enumerate(dims.items()):
         marks = ",\n".join(f'      {q(p["uuid"])}: {{ type: "poi", position: {{ x: {p["pos"][0]}, y: {p["pos"][1]}, z: {p["pos"][2]} }}, label: {q(p["name"])}, sorting: 0, listed: true, icon: "assets/poi.svg", anchor: {{ x: 25, y: 45 }}, min-distance: 0, max-distance: 10000000 }}'
                            for p in players if p.get("pos") and len(p["pos"]) == 3 and (p.get("dimension") or "minecraft:overworld") == dim)
-        sets = f'marker-sets: {{\n  players: {{ label: "Jugadores (última posición guardada)", toggleable: true, default-hidden: false, sorting: 0, markers: {{\n{marks}\n  }} }}\n}}\n' if marks else "marker-sets: {}\n"
+        sets_l = []
+        if marks:
+            sets_l.append(f'  players: {{ label: "Jugadores (última posición guardada)", toggleable: true, default-hidden: false, sorting: 0, markers: {{\n{marks}\n  }} }}')
+        cm = bm_claim_markers(claims, dim, q)
+        if cm:
+            sets_l.append('  claims: { label: "Claims (OpenPAC)", toggleable: true, default-hidden: false, sorting: 1, markers: {\n' + "\n".join(cm) + '\n  } }')
+        sets = "marker-sets: {\n" + "\n".join(sets_l) + "\n}\n" if sets_l else "marker-sets: {}\n"
         mask = "render-mask: [ { }, { subtract: true, min-y: 90, max-y: 127 } ]\n" if mid == "nether" else ""
         (cfg / "maps" / f"{mid}.conf").write_text(f'world: {q(root / "world")}\ndimension: {q(dim)}\nname: {q(label)}\nsorting: {i}\nsky-color: {q(sky)}\nvoid-color: "#000000"\nambient-light: {amb}\nremove-caves-below-y: {caves}\n{mask}storage: "file"\n{sets}', encoding="utf-8")
 
@@ -1563,6 +1609,10 @@ def bm_run(job, name, bid, accept):
         b, src, pre = open_backup(name, bid)
         try:
             players = backup_players(src, pre, name, with_pos=True)
+            try:
+                claims = opac_claims(b, src, pre)  # los claims de OpenPAC salen como marcadores
+            except Exception:
+                claims = None
             done = (root / "done").is_file() and (root / "web" / "index.html").is_file()
             if not done:
                 shutil.rmtree(root / "world", ignore_errors=True)
@@ -1580,7 +1630,7 @@ def bm_run(job, name, bid, accept):
             dims = {m.stem: BM_DIMS[m.stem] for m in (root / "config" / "maps").glob("*.conf") if m.stem in BM_DIMS} or dims
         port = bm_free_port()
         job["port"] = port
-        bm_write_config(root, port, dims, players)
+        bm_write_config(root, port, dims, players, claims)
         java, cli = CFG.get("bluemap_java", "java"), str(bm_cli())
         env = {**os.environ}
         low = lambda: os.nice(10)  # el panel y el servidor de Minecraft primero
