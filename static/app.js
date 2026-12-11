@@ -776,7 +776,7 @@ function grid(items, slots, cols) {
     const it = by[s]; if (!it) return '<div class="cell"></div>';
     const [ns, nm] = it.id.includes(':') ? it.id.split(':') : ['minecraft', it.id];
     return `<div class="cell${it.bp ? ' bp' : ''}"${it.bp ? ` data-bp="${esc(it.bp)}" onclick="showBackpack(this.dataset.bp)"` : ''} title="${esc(it.id + (it.count > 1 ? ' x' + it.count : '') + (it.extra ? '\n' + it.extra : ''))}">`
-      + `<img data-i3="${esc(cur + '|' + ns + '|' + nm)}" onerror="this.remove();this.nextElementSibling.style.display=''">`
+      + `<img data-i3="${esc(cur + '|' + ns + '|' + nm)}" onerror="var n=this.nextElementSibling;this.remove();if(n)n.style.display=''">`
       + `<span class="t" style="display:none">${esc(nm.replace(/_/g, ' '))}</span>${it.count > 1 ? `<b>${it.count}</b>` : ''}</div>`;
   }).join('')}</div>`;
 }
@@ -792,18 +792,26 @@ function curiosHtml(cs) {
     `<div style="width:${Math.max(1, Math.min(g.size, 9)) * 54}px;max-width:100%"><span class="mut">${esc(nice(g.id))}</span>${grid(g.items, rng(0, g.size), Math.max(1, Math.min(g.size, 9)))}${g.cosmetics.length ? `<span class="mut">cosméticos</span>${grid(g.cosmetics, rng(0, Math.max(g.size, ...g.cosmetics.map(i => (i.slot ?? 0) + 1))), Math.max(1, Math.min(g.size, 9)))}` : ''}</div>`).join('')}</div>`;
 }
 const bpCols = n => n > 54 && n % 12 === 0 ? 12 : 9;
+// Una mochila se abre al hacer clic en ella (inventario, ender chest, Curios, otra mochila, también en los backups): ventana con su contenido
+let bpCtx = null, bpStack = [];  // bpCtx = {f: backup} si se está mirando un backup, null si es el mundo en vivo
+function bpClose() { const m = $('#bp-modal'); if (m) m.remove(); bpStack = []; }
+function bpBack() { bpStack.pop(); const prev = bpStack.pop(); if (prev) showBackpack(prev); else bpClose(); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') bpClose(); });
 async function showBackpack(u) {
-  let box = $('#bp'); if (!box) { $('#pl').insertAdjacentHTML('beforeend', '<div id="bp"></div>'); box = $('#bp'); }
-  box.innerHTML = '<p class="mut">Cargando mochila...</p>';
+  if (!$('#bp-modal')) {
+    bpStack = [];
+    document.body.insertAdjacentHTML('beforeend', '<div id="bp-modal" class="modal" onclick="if(event.target===this)bpClose()"><div class="modalbox" id="bp-box"></div></div>');
+  }
+  bpStack.push(u);
+  const box = $('#bp-box'); box.innerHTML = '<p class="mut">Cargando mochila...</p>';
+  const nav = `<div style="display:flex;justify-content:space-between;gap:12px;margin-bottom:6px">${bpStack.length > 1 ? '<a onclick="bpBack()">← atrás</a>' : '<span></span>'}<a onclick="bpClose()">cerrar ✕</a></div>`;
   try {
-    const b = await api(`/api/servers/${cur}/backpack/${u}`);
-    if (!b.found) { box.innerHTML = `<p class="mut">${esc(b.reason)}</p>`; return; }
+    const b = await api(bpCtx ? `/api/servers/${cur}/backups/backpack?f=${encodeURIComponent(bpCtx.f)}&u=${u}` : `/api/servers/${cur}/backpack/${u}`);
+    if (!b.found) { box.innerHTML = `${nav}<p class="mut">${esc(b.reason)}</p>`; return; }
     const upn = Math.max(b.upgrade_size, ...b.upgrades.map(i => (i.slot ?? 0) + 1), 0);
-    box.innerHTML = `<div class="bpbox"><b>Contenido de la mochila</b> <span class="mut">${esc(u.slice(0, 8))} · ${b.items.length} de ${b.size} huecos usados · datos del último guardado del mundo · pulsa una mochila para abrirla</span>
-      ${grid(b.items, rng(0, b.size), bpCols(b.size))}${b.upgrades.length ? `<b>Mejoras</b>${grid(b.upgrades, rng(0, upn), 9)}` : ''}
-      <a onclick="$('#bp').innerHTML=''">cerrar</a></div>`;
-    box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
-  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    box.innerHTML = `${nav}<b>Contenido de la mochila</b> <span class="mut">${esc(u.slice(0, 8))} · ${b.items.length} de ${b.size} huecos usados · ${bpCtx ? 'tal como estaba en el backup' : 'datos del último guardado del mundo'} · clic en una mochila para abrirla</span>
+      ${grid(b.items, rng(0, b.size), bpCols(b.size))}${b.upgrades.length ? `<b>Mejoras</b>${grid(b.upgrades, rng(0, upn), 9)}` : ''}`;
+  } catch (e) { box.innerHTML = `${nav}<p class="err">${esc(e.message)}</p>`; }
 }
 function bpLink(b) {
   const [ns, nm] = b.id.includes(':') ? b.id.split(':') : ['minecraft', b.id];
@@ -817,6 +825,7 @@ async function delPlayer(u, nm) {
   catch (e) { alert('No se pudo borrar: ' + e.message); }
 }
 async function showPlayer(u, nm) {
+  bpCtx = null;
   const p = await api(`/api/servers/${cur}/players/${u}`);
   $('#pl').innerHTML = `<p class="mut">Datos guardados el ${new Date(p.mtime*1000).toLocaleString()} (si está conectado, puede estar desfasado hasta el siguiente autoguardado). Solo lectura (abajo puedes borrar sus datos).</p>
     <p>Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
@@ -837,7 +846,7 @@ const bkSize = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : b >=
 const bkDate = ts => new Date(ts * 1000).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 let bkList = [], bkCur = null, bkT = null;
 async function tabBackups() {
-  clearTimeout(bkT); clearTimeout(bkBmT); bkV = null;
+  clearTimeout(bkT); clearTimeout(bkBmT); bkV = null; bpCtx = null;
   const d = await api(`/api/servers/${cur}/backups`);
   bkList = d.backups;
   $('#tab').innerHTML = `<p><b>${d.backups.length}</b> backup${d.backups.length === 1 ? '' : 's'} · <b>${bkSize(d.total)}</b> en total${d.free != null ? ` · ${bkSize(d.free)} libres en el disco` : ''}
@@ -895,12 +904,14 @@ async function bkPreview(i) {
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 async function bkPlayer(i, u, nm) {
+  bpCtx = {f: bkList[i].id};
   const box = $('#bk-pl'); box.innerHTML = '<p class="mut">Cargando...</p>';
   try {
     const p = await api(`/api/servers/${cur}/backups/player?f=${encodeURIComponent(bkList[i].id)}&u=${u}`);
     box.innerHTML = `<p style="margin:8px 0"><b>${esc(nm)}</b> en este backup · Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
       <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
-      <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}<b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}${curiosHtml(p.curios)}`;
+      <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}<b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}${curiosHtml(p.curios)}
+      ${(p.backpacks || []).length ? `<b>Mochilas (Sophisticated Backpacks)</b><div style="margin:6px 0 12px">${p.backpacks.map(bpLink).join('')}</div>` : ''}`;
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 // Mapa 3D con BlueMap (opcional): el panel extrae el backup, lo renderiza con el CLI y deja abierto su visor en un puerto propio

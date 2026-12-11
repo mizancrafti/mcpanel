@@ -687,15 +687,40 @@ def bp_storage(name):
     c = _bp_cache.get(name)
     if c and c[0] == key:
         return c[1]
-    n = nbt_parse(f.read_bytes())
+    idx = bp_index(f.read_bytes())
+    _bp_cache[name] = (key, idx)
+    return idx
+
+
+def bp_index(raw):
+    """sophisticatedbackpacks.dat -> {uuid: contenido}."""
+    n = nbt_parse(raw)
     idx = {}
     for e in (n.get("data", n).get("backpackContents") or []):
         try:
             idx[uuid_from_ints(e["uuid"])] = e.get("contents") or {}
         except Exception:
             continue
-    _bp_cache[name] = (key, idx)
     return idx
+
+
+def bp_payload(c):
+    """Contenido de una mochila (lo que guarda el mundo) listo para el visor."""
+    inv, up = c.get("inventory") or {}, c.get("upgradeInventory") or {}
+    items, ups = norm_items(inv.get("Items")), norm_items(up.get("Items"))
+    top = lambda L: max([i["slot"] for i in L if isinstance(i["slot"], int)] + [-1]) + 1
+    return dict(found=True, size=max(inv.get("Size") or 0, top(items)) or 27, items=items, upgrade_size=max(up.get("Size") or 0, top(ups)), upgrades=ups)
+
+
+def mark_backpacks(n, idx):
+    """Mochilas que lleva un jugador (dónde y si el mundo tiene sus datos)."""
+    bps = find_backpacks(n)
+    for b in bps:
+        c = idx.get(b["uuid"]) if idx else None
+        b["found"] = c is not None
+        if c is not None:
+            b["items"] = len((c.get("inventory") or {}).get("Items") or [])
+    return bps
 
 
 def find_key(o, key, depth=0):
@@ -769,17 +794,11 @@ def player(name, uuid):
         f = pd / f"{uuid}.dat"
         if f.is_file():
             n = nbt_parse(f.read_bytes())
-            bps = find_backpacks(n)
             try:
                 idx = bp_storage(name)
             except Exception:
                 idx = None
-            for b in bps:
-                c = idx.get(b["uuid"]) if idx else None
-                b["found"] = c is not None
-                if c is not None:
-                    b["items"] = len((c.get("inventory") or {}).get("Items") or [])
-            return jsonify(backpacks=bps, mtime=int(f.stat().st_mtime), **player_summary(n))
+            return jsonify(backpacks=mark_backpacks(n, idx), mtime=int(f.stat().st_mtime), **player_summary(n))
     abort(404, "sin datos de jugador")
 
 
@@ -797,11 +816,7 @@ def backpack(name, uuid):
     c = idx.get(uuid.lower())
     if c is None:
         return jsonify(found=False, reason="Esta mochila no tiene datos en el mundo: nunca se ha abierto, el servidor aún no ha guardado, o es una mochila antigua ya limpiada por el mod.")
-    inv, up = c.get("inventory") or {}, c.get("upgradeInventory") or {}
-    items, ups = norm_items(inv.get("Items")), norm_items(up.get("Items"))
-    top = lambda L: max([i["slot"] for i in L if isinstance(i["slot"], int)] + [-1]) + 1
-    return jsonify(found=True, size=max(inv.get("Size") or 0, top(items)) or 27, items=items,
-                   upgrade_size=max(up.get("Size") or 0, top(ups)), upgrades=ups)
+    return jsonify(**bp_payload(c))
 
 
 PLAYER_FILES = [("playerdata", ".dat"), ("playerdata", ".dat_old"), ("players/data", ".dat"), ("players/data", ".dat_old")]
@@ -1092,6 +1107,43 @@ def backup_preview(name):
         src.close()
 
 
+_bkbp = {}
+
+
+def backup_bp_index(b, src, pre):
+    """Mochilas (Sophisticated Backpacks) tal como estaban en el backup: <mundo>/data/sophisticatedbackpacks.dat."""
+    key = (b["id"], b["size"], b["mtime"])
+    if key in _bkbp:
+        return _bkbp[key]
+    cand = sorted((r for r in src.files() if r.startswith(pre + "data/") and r.endswith(".dat") and "sophisticatedbackpacks" in r.rsplit("/", 1)[-1]), key=lambda r: (r.count("/"), r))
+    idx = bp_index(src.read(cand[0])) if cand else None
+    if len(_bkbp) >= 3:
+        _bkbp.pop(next(iter(_bkbp)))
+    _bkbp[key] = idx
+    return idx
+
+
+@app.get("/api/servers/<name>/backups/backpack")
+def backup_backpack(name):
+    u = request.args.get("u", "").lower()
+    if not UUID_RE.match(u):
+        abort(400)
+    b, src, pre = open_backup(name, request.args.get("f", ""))
+    try:
+        try:
+            idx = backup_bp_index(b, src, pre)
+        except Exception as e:
+            return jsonify(found=False, reason=f"no he podido leer sophisticatedbackpacks.dat del backup: {e}")
+        if idx is None:
+            return jsonify(found=False, reason="Ese backup no trae sophisticatedbackpacks.dat (¿el mod no estaba o el backup no incluye la carpeta data del mundo?).")
+        c = idx.get(u)
+        if c is None:
+            return jsonify(found=False, reason="Esta mochila no tenía datos en el mundo cuando se hizo el backup.")
+        return jsonify(**bp_payload(c))
+    finally:
+        src.close()
+
+
 @app.get("/api/servers/<name>/backups/player")
 def backup_player(name):
     u = request.args.get("u", "").lower()
@@ -1101,7 +1153,12 @@ def backup_player(name):
     try:
         for sub in ("playerdata/", "players/data/"):
             if (pre + sub + u + ".dat") in src.files():
-                return jsonify(**player_summary(nbt_parse(src.read(pre + sub + u + ".dat"))), mtime=b["ts"], backpacks=[])
+                n = nbt_parse(src.read(pre + sub + u + ".dat"))
+                try:
+                    idx = backup_bp_index(b, src, pre)
+                except Exception:
+                    idx = None
+                return jsonify(**player_summary(n), mtime=b["ts"], backpacks=mark_backpacks(n, idx))
         abort(404, "ese jugador no está en el backup")
     finally:
         src.close()
