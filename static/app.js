@@ -784,6 +784,13 @@ async function tabPlayers() {
   const l = await api(`/api/servers/${cur}/players`);
   $('#tab').innerHTML = `<div class="split"><div class="l">${l.length ? l.map(p => `<div><a data-u="${esc(p.uuid)}" onclick="showPlayer(this.dataset.u, this.textContent)">${esc(p.name)}</a> <span class="mut">${new Date(p.mtime*1000).toLocaleDateString()}</span></div>`).join('') : '<p class="mut">No hay datos de jugadores.</p>'}</div><div class="rr" id="pl"></div></div>`;
 }
+// Slots de Curios API (anillos, collar, espalda...), con los huecos vacíos; los cosméticos solo si tienen algo
+function curiosHtml(cs) {
+  if (!(cs || []).length) return '';
+  const nice = id => id.replace(/_/g, ' ');
+  return `<b>Curios</b><div style="display:flex;flex-wrap:wrap;gap:6px 18px;margin:4px 0 8px">${cs.map(g =>
+    `<div style="width:${Math.max(1, Math.min(g.size, 9)) * 54}px;max-width:100%"><span class="mut">${esc(nice(g.id))}</span>${grid(g.items, rng(0, g.size), Math.max(1, Math.min(g.size, 9)))}${g.cosmetics.length ? `<span class="mut">cosméticos</span>${grid(g.cosmetics, rng(0, Math.max(g.size, ...g.cosmetics.map(i => (i.slot ?? 0) + 1))), Math.max(1, Math.min(g.size, 9)))}` : ''}</div>`).join('')}</div>`;
+}
 const bpCols = n => n > 54 && n % 12 === 0 ? 12 : 9;
 async function showBackpack(u) {
   let box = $('#bp'); if (!box) { $('#pl').insertAdjacentHTML('beforeend', '<div id="bp"></div>'); box = $('#bp'); }
@@ -816,6 +823,7 @@ async function showPlayer(u, nm) {
     <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
     <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}
     <b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}
+    ${curiosHtml(p.curios)}
     ${(p.backpacks || []).length ? `<b>Mochilas (Sophisticated Backpacks)</b><div style="margin:6px 0 12px">${p.backpacks.map(bpLink).join('')}</div><div id="bp"></div>` : ''}
     <details style="margin-top:14px"><summary class="mut" style="cursor:pointer">Borrar los datos de este jugador</summary>
       <p class="mut" style="margin:8px 0">Se borra su inventario, ender chest, posición, vida y nivel: al entrar de nuevo empezará de cero. Solo se puede si no está conectado. Los archivos van a la papelera del servidor (<code>.panel-trash/jugadores/</code>); para recuperarlos, devuélvelos a su sitio con el servidor apagado.</p>
@@ -892,7 +900,7 @@ async function bkPlayer(i, u, nm) {
     const p = await api(`/api/servers/${cur}/backups/player?f=${encodeURIComponent(bkList[i].id)}&u=${u}`);
     box.innerHTML = `<p style="margin:8px 0"><b>${esc(nm)}</b> en este backup · Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
       <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
-      <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}<b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}`;
+      <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}<b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}${curiosHtml(p.curios)}`;
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 // Mapa 3D con BlueMap (opcional): el panel extrae el backup, lo renderiza con el CLI y deja abierto su visor en un puerto propio

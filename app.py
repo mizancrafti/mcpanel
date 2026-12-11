@@ -698,8 +698,42 @@ def bp_storage(name):
     return idx
 
 
+def find_key(o, key, depth=0):
+    """Primer valor cuya clave sea `key`, esté donde esté (Curios lo guarda en ForgeCaps o en neoforge:attachments según la versión)."""
+    if depth > 6:
+        return None
+    if isinstance(o, dict):
+        if key in o:
+            return o[key]
+        for v in o.values():
+            r = find_key(v, key, depth + 1) if isinstance(v, (dict, list)) else None
+            if r is not None:
+                return r
+    elif isinstance(o, list):
+        for v in o:
+            r = find_key(v, key, depth + 1) if isinstance(v, (dict, list)) else None
+            if r is not None:
+                return r
+    return None
+
+
+def curios_from_nbt(n):
+    """Slots de Curios API del jugador: [{id, size, items, cosmetics}] (id = anillo, collar, espalda...)."""
+    root = find_key(n, "curios:inventory")
+    out = []
+    for c in (root.get("Curios") if isinstance(root, dict) else None) or []:
+        if not isinstance(c, dict):
+            continue
+        h = c.get("StacksHandler") if isinstance(c.get("StacksHandler"), dict) else c
+        st, co = h.get("Stacks") or {}, h.get("Cosmetics") or {}
+        items, cos = norm_items(st.get("Items")), norm_items(co.get("Items"))
+        top = max([i["slot"] for i in items if isinstance(i["slot"], int)] + [-1]) + 1
+        out.append({"id": c.get("Identifier") or c.get("identifier") or "?", "size": max(st.get("Size") or 0, top), "items": items, "cosmetics": cos})
+    return sorted((g for g in out if g["size"] or g["cosmetics"]), key=lambda g: g["id"])
+
+
 def player_summary(n):
-    return dict(inventory=norm_items(n.get("Inventory")), ender=norm_items(n.get("EnderItems")),
+    return dict(inventory=norm_items(n.get("Inventory")), ender=norm_items(n.get("EnderItems")), curios=curios_from_nbt(n),
                 health=n.get("Health"), food=n.get("foodLevel"), xp=n.get("XpLevel"),
                 pos=[round(x, 1) for x in n.get("Pos", [])], dimension=n.get("Dimension"))
 
