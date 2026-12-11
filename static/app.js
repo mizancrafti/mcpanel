@@ -987,12 +987,14 @@ async function bkMap(i) {
   const v = bkV = {f, info, W, H, tiles: new Map(), scale: 1, cx: info.spawn[0], cz: info.spawn[1], busy: 0, all: false, queue: [], regs: new Set(info.regions.map(r => r.join(',')))};
   const over = info.players.filter(p => p.pos && p.pos.length === 3 && /overworld$/.test(p.dimension || 'overworld')), other = info.players.filter(p => !over.includes(p));
   box.innerHTML = `<div style="margin:8px 0"><button type="button" onclick="bkFit()">Ver todo</button> <button type="button" id="bk-all" onclick="bkLoadAll()">Renderizar todo</button>
-      <button type="button" onclick="bkZoom(2)">+</button> <button type="button" onclick="bkZoom(0.5)">−</button> <span id="bk-st" class="mut"></span></div>
+      <button type="button" onclick="bkZoom(2)">+</button> <button type="button" onclick="bkZoom(0.5)">−</button> <label class="mut" id="bk-claimsw" style="display:none"><input type="checkbox" id="bk-claimson" checked onchange="bkRedraw()"> Claims (OpenPAC)</label> <span id="bk-st" class="mut"></span></div>
     <canvas id="bk-cv" width="${W}" height="${H}" style="width:${W}px;height:${H}px;max-width:100%;border:1px solid #333;cursor:grab;touch-action:none"></canvas>
     <div id="bk-xy" class="mut" style="min-height:18px"></div>
+    <div id="bk-claimsleg" style="margin:4px 0"></div>
     <div style="margin-top:4px"><b>Última posición de los jugadores</b> ${over.map(p => `<a data-x="${p.pos[0]}" data-z="${p.pos[2]}" onclick="bkGo(+this.dataset.x, +this.dataset.z)" style="margin-right:12px">${esc(p.name)} (${Math.round(p.pos[0])}, ${Math.round(p.pos[2])})</a>`).join('') || '<span class="mut">ninguno en el overworld</span>'}
       ${other.length ? `<br><span class="mut">En otra dimensión: ${other.map(p => esc(p.name) + ' → ' + esc((p.dimension || '?').replace('minecraft:', '')) + (p.pos && p.pos.length === 3 ? ' (' + p.pos.map(Math.round).join(', ') + ')' : '')).join(' · ')}</span>` : ''}</div>`;
   const cv = $('#bk-cv'); v.cv = cv; v.ctx = cv.getContext('2d');
+  bkLoadClaims(v);
   let drag = null;
   cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); drag = {x: e.clientX, y: e.clientY, cx: v.cx, cz: v.cz}; cv.style.cursor = 'grabbing'; };
   cv.onpointerup = () => { drag = null; cv.style.cursor = 'grab'; };
@@ -1001,7 +1003,8 @@ async function bkMap(i) {
     if (drag) { v.cx = drag.cx - (e.clientX - drag.x) * k / v.scale; v.cz = drag.cz - (e.clientY - drag.y) * k / v.scale; bkRedraw(); }
     const [x, z] = [Math.floor(v.cx + ((e.clientX - r.left) * k - v.W / 2) / v.scale), Math.floor(v.cz + ((e.clientY - r.top) * k - v.H / 2) / v.scale)];
     const t = v.tiles.get((x >> 9) + ',' + (z >> 9)), o = ((z & 511) * 512) + (x & 511);
-    $('#bk-xy').textContent = `x ${x}, z ${z}` + (t && t.blocks ? (t.blocks[o] ? ` · ${t.pal[t.blocks[o]].replace('minecraft:', '')} (y ${t.hts[o]})` : ' · sin generar') : '');
+    const ow = v.claimAt && v.claimAt.get((x >> 4) + ',' + (z >> 4));
+    $('#bk-xy').textContent = `x ${x}, z ${z}` + (t && t.blocks ? (t.blocks[o] ? ` · ${t.pal[t.blocks[o]].replace('minecraft:', '')} (y ${t.hts[o]})` : ' · sin generar') : '') + (ow ? ` · claim de ${ow.name}` : '');
   };
   cv.addEventListener('wheel', e => {
     e.preventDefault();
@@ -1011,6 +1014,48 @@ async function bkMap(i) {
     v.cx = wx - (mx - v.W / 2) / v.scale; v.cz = wz - (mz - v.H / 2) / v.scale; bkRedraw();
   }, {passive: false});
   bkRedraw();
+}
+// Claims de Open Parties and Claims: cuadrados de 16x16 con el color de su dueño y, si se ve bien, su nombre
+async function bkLoadClaims(v) {
+  try {
+    const d = await api(`/api/servers/${cur}/backups/claims?f=${encodeURIComponent(v.f)}`);
+    if (bkV !== v || !d.available || !d.owners.length) return;
+    v.claims = d.owners; v.claimAt = new Map();
+    for (const o of v.claims) {
+      const set = new Set(o.chunks.map(c => c[0] + ',' + c[1])); o.set = set;
+      for (const k of set) v.claimAt.set(k, o);
+      o.comps = [];  // grupos de chunks pegados: el nombre se pone en el centro de cada uno
+      const seen = new Set();
+      for (const k of set) {
+        if (seen.has(k)) continue;
+        const st = [k], pts = []; seen.add(k);
+        while (st.length) { const c = st.pop(), [x, z] = c.split(',').map(Number); pts.push([x, z]);
+          for (const n of [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]]) { const nk = n[0] + ',' + n[1]; if (set.has(nk) && !seen.has(nk)) { seen.add(nk); st.push(nk); } } }
+        o.comps.push({n: pts.length, x: pts.reduce((a, p) => a + p[0], 0) / pts.length * 16 + 8, z: pts.reduce((a, p) => a + p[1], 0) / pts.length * 16 + 8});
+      }
+      o.comps.sort((a, b) => b.n - a.n);
+    }
+    $('#bk-claimsw').style.display = '';
+    $('#bk-claimsleg').innerHTML = `<b>Claims</b> ` + v.claims.map((o, i) => `<a data-i="${i}" onclick="bkClaimGo(+this.dataset.i)" style="margin-right:12px;white-space:nowrap"><span style="display:inline-block;width:10px;height:10px;background:${esc(o.color)};border-radius:2px"></span> ${esc(o.name)} <span class="mut">(${o.chunks.length})</span></a>`).join('');
+    bkRedraw();
+  } catch (e) { /* sin OpenPAC o sin claims: no se dibuja nada */ }
+}
+function bkClaimGo(i) { const c = bkV && bkV.claims && bkV.claims[i].comps[0]; if (c) bkGo(c.x, c.z); }
+function bkPaintClaims(v, g, sx, sz) {
+  const s = v.scale, x0 = v.cx - v.W / 2 / s - 16, x1 = v.cx + v.W / 2 / s + 16, z0 = v.cz - v.H / 2 / s - 16, z1 = v.cz + v.H / 2 / s + 16;
+  for (const o of v.claims) {
+    g.fillStyle = o.color + '59'; g.strokeStyle = o.color + 'cc'; g.lineWidth = 1;
+    for (const [cx, cz] of o.chunks) {
+      const bx = cx * 16, bz = cz * 16;
+      if (bx < x0 || bx > x1 || bz < z0 || bz > z1) continue;
+      g.fillRect(sx(bx), sz(bz), 16 * s, 16 * s);
+      if (s >= 0.5) g.strokeRect(sx(bx) + .5, sz(bz) + .5, 16 * s - 1, 16 * s - 1);
+    }
+    if (s >= 0.3) for (const c of o.comps) {
+      if (c.x < x0 || c.x > x1 || c.z < z0 || c.z > z1 || c.n * 256 * s * s < 900) continue;  // los claims diminutos no llevan nombre
+      g.font = 'bold 12px sans-serif'; g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(o.name, sx(c.x), sz(c.z)); g.fillStyle = '#fff'; g.fillText(o.name, sx(c.x), sz(c.z)); g.textAlign = 'start';
+    }
+  }
 }
 function bkZoom(f) { if (!bkV) return; bkV.scale = Math.max(0.0625, Math.min(8, bkV.scale * f)); bkRedraw(); }
 function bkGo(x, z) { if (!bkV) return; bkV.cx = x; bkV.cz = z; bkV.scale = Math.max(bkV.scale, 2); bkRedraw(); }
@@ -1040,6 +1085,7 @@ function bkPaint(v) {
     else { g.fillStyle = '#23272c'; g.fillRect(sx(rx * 512), sz(rz * 512), 512 * s, 512 * s); if (!t) want.push([rx, rz, k]); }
     if (s >= 0.25) { g.strokeStyle = 'rgba(255,255,255,.12)'; g.strokeRect(sx(rx * 512) + .5, sz(rz * 512) + .5, 512 * s, 512 * s); }
   }
+  if (v.claims && $('#bk-claimson') && $('#bk-claimson').checked) bkPaintClaims(v, g, sx, sz);
   // spawn y jugadores (última posición guardada en el backup)
   const dot = (x, z, col, label) => { const px = sx(x), pz = sz(z); g.beginPath(); g.arc(px, pz, 5, 0, 7); g.fillStyle = col; g.fill(); g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke();
     if (label) { g.font = '12px sans-serif'; g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(label, px + 8, pz + 4); g.fillStyle = '#fff'; g.fillText(label, px + 8, pz + 4); } };

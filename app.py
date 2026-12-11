@@ -1164,6 +1164,94 @@ def backup_player(name):
         src.close()
 
 
+# ---- claims de Open Parties and Claims (OpenPAC) dentro de un backup
+# <mundo>/data/openpartiesandclaims/player-claims/<uuid>.nbt: {username, dimensions: {<dim>: {claims: [{state, positions: [{x, z}]}]}}} (x, z = chunk);
+# el color y el nombre de cada dueño salen de player-configs/<uuid>.toml (playerConfig.claims.color / .name). El UUID 0 son los claims del
+# servidor (serverconfig/openpartiesandclaims-server-claim-config.toml) y el UUID 1 los claims caducados.
+OPAC_SERVER, OPAC_EXPIRED = "00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000001"
+_bkclaims = {}
+
+
+def opac_color(raw, uid):
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        v = 0
+    if v <= 0:  # sin color propio: uno estable a partir del UUID
+        h = int(hashlib.md5(uid.encode()).hexdigest()[:4], 16) / 65535 * 360
+        import colorsys
+        r, g, b = colorsys.hls_to_rgb(h / 360, 0.55, 0.65)
+        v = (int(r * 255) << 16) | (int(g * 255) << 8) | int(b * 255)
+    return "#%06x" % (v & 0xFFFFFF)
+
+
+def opac_cfg(src, rel):
+    try:
+        import tomllib
+        pc = tomllib.loads(src.read(rel).decode("utf-8", "replace")).get("playerConfig") or {}
+        return (pc.get("claims") or {}).get("color"), (pc.get("claims") or {}).get("name") or ""
+    except Exception:
+        return None, ""
+
+
+def opac_claims(b, src, pre):
+    """Todos los claims del backup: [{uuid, name, color, dims: {dimension: [[chunkX, chunkZ], ...]}}] o None si no hay OpenPAC."""
+    key = (b["id"], b["size"], b["mtime"])
+    if key in _bkclaims:
+        return _bkclaims[key]
+    files = src.files()
+    base = pre + "data/openpartiesandclaims/"
+    cdir, kdir = base + "player-claims/", base + "player-configs/"
+    cf = sorted(r for r in files if r.startswith(cdir) and r.endswith(".nbt") and "/" not in r[len(cdir):])
+    owners = None
+    if cf:
+        owners = []
+        for rel in cf:
+            uid = rel[len(cdir):-4].lower()
+            try:
+                n = nbt_parse(src.read(rel))
+            except Exception:
+                continue
+            dims = {}
+            for dim, dd in (n.get("dimensions") or {}).items():
+                pos = [[p["x"], p["z"]] for e in (dd.get("claims") or []) for p in (e.get("positions") or []) if "x" in p and "z" in p]
+                if pos:
+                    dims[dim] = pos
+            if not dims:
+                continue
+            cfg = kdir + uid + ".toml"
+            if uid == OPAC_SERVER:
+                cfg = pre + "serverconfig/openpartiesandclaims-server-claim-config.toml"
+            elif uid == OPAC_EXPIRED:
+                cfg = pre + "serverconfig/openpartiesandclaims-expired-claim-config.toml"
+            color, cname = opac_cfg(src, cfg) if cfg in files else (None, "")
+            name = cname or n.get("username") or {OPAC_SERVER: "Servidor", OPAC_EXPIRED: "Claims caducados"}.get(uid) or uid[:8]
+            owners.append({"uuid": uid, "name": str(name), "color": opac_color(color, uid) if uid != OPAC_EXPIRED or color else "#808080", "dims": dims})
+    if len(_bkclaims) >= 3:
+        _bkclaims.pop(next(iter(_bkclaims)))
+    _bkclaims[key] = owners
+    return owners
+
+
+@app.get("/api/servers/<name>/backups/claims")
+def backup_claims(name):
+    b, src, pre = open_backup(name, request.args.get("f", ""))
+    try:
+        dim = request.args.get("dim", "minecraft:overworld")
+        owners = opac_claims(b, src, pre)
+        if owners is None:
+            return jsonify(available=False)
+        dims = defaultdict(int)
+        for o in owners:
+            for d, pos in o["dims"].items():
+                dims[d] += len(pos)
+        return jsonify(available=True, dims=dims, dim=dim, owners=[{"uuid": o["uuid"], "name": o["name"], "color": o["color"], "chunks": o["dims"][dim]} for o in owners if dim in o["dims"]])
+    except Exception as e:
+        return jsonify(available=False, error=str(e))
+    finally:
+        src.close()
+
+
 MAP_SKIP = ("dim-1", "dim1", "nether", "the_end", "/end", "entities", "poi")
 
 
