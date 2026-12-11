@@ -1044,12 +1044,23 @@ function bkClaimGo(i) { const c = bkV && bkV.claims && bkV.claims[i].comps[0]; i
 function bkPaintClaims(v, g, sx, sz) {
   const s = v.scale, x0 = v.cx - v.W / 2 / s - 16, x1 = v.cx + v.W / 2 / s + 16, z0 = v.cz - v.H / 2 / s - 16, z1 = v.cz + v.H / 2 / s + 16;
   for (const o of v.claims) {
-    g.fillStyle = o.color + '59'; g.strokeStyle = o.color + 'cc'; g.lineWidth = 1;
-    for (const [cx, cz] of o.chunks) {
-      const bx = cx * 16, bz = cz * 16;
-      if (bx < x0 || bx > x1 || bz < z0 || bz > z1) continue;
-      g.fillRect(sx(bx), sz(bz), 16 * s, 16 * s);
-      if (s >= 0.5) g.strokeRect(sx(bx) + .5, sz(bz) + .5, 16 * s - 1, 16 * s - 1);
+    // relleno: todos los chunks del dueño en un solo trazado, así no se ven costuras entre chunks vecinos
+    const vis = o.chunks.filter(([cx, cz]) => cx * 16 >= x0 && cx * 16 <= x1 && cz * 16 >= z0 && cz * 16 <= z1);
+    if (!vis.length) continue;
+    g.fillStyle = o.color + '3a'; g.beginPath();
+    for (const [cx, cz] of vis) g.rect(sx(cx * 16), sz(cz * 16), 16 * s, 16 * s);
+    g.fill();
+    // borde: solo en los lados donde el chunk de al lado no es del mismo dueño (como en el juego)
+    if (s >= 0.25) {
+      g.strokeStyle = o.color + 'b0'; g.lineWidth = s >= 1 ? 2 : 1; g.beginPath();
+      for (const [cx, cz] of vis) {
+        const l = sx(cx * 16), t = sz(cz * 16), r = l + 16 * s, b = t + 16 * s;
+        if (!o.set.has((cx - 1) + ',' + cz)) { g.moveTo(l, t); g.lineTo(l, b); }
+        if (!o.set.has((cx + 1) + ',' + cz)) { g.moveTo(r, t); g.lineTo(r, b); }
+        if (!o.set.has(cx + ',' + (cz - 1))) { g.moveTo(l, t); g.lineTo(r, t); }
+        if (!o.set.has(cx + ',' + (cz + 1))) { g.moveTo(l, b); g.lineTo(r, b); }
+      }
+      g.stroke();
     }
     if (s >= 0.3) for (const c of o.comps) {
       if (c.x < x0 || c.x > x1 || c.z < z0 || c.z > z1 || c.n * 256 * s * s < 900) continue;  // los claims diminutos no llevan nombre

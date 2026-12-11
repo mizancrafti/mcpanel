@@ -1172,17 +1172,42 @@ OPAC_SERVER, OPAC_EXPIRED = "00000000-0000-0000-0000-000000000000", "00000000-00
 _bkclaims = {}
 
 
-def opac_color(raw, uid):
+def opac_parse_color(raw):
+    """Valor de claims.color en un .toml: número, "#RRGGBB" o "0xRRGGBB". None si no está."""
+    if raw is None:
+        return None
     try:
-        v = int(raw)
+        if isinstance(raw, str):
+            t = raw.strip().lower().lstrip("#")
+            return int(t[2:] if t.startswith("0x") else t, 16) & 0xFFFFFF
+        return int(raw) & 0xFFFFFF
     except (TypeError, ValueError):
-        v = 0
-    if v <= 0:  # sin color propio: uno estable a partir del UUID
-        h = int(hashlib.md5(uid.encode()).hexdigest()[:4], 16) / 65535 * 360
-        import colorsys
-        r, g, b = colorsys.hls_to_rgb(h / 360, 0.55, 0.65)
-        v = (int(r * 255) << 16) | (int(g * 255) << 8) | int(b * 255)
-    return "#%06x" % (v & 0xFFFFFF)
+        return None
+
+
+def opac_auto_color(uid):
+    """El color automático de OpenPAC (claims.color = 0): sale del hashCode() del UUID de Java, normalizado al canal más alto."""
+    n = int(uid.replace("-", ""), 16)
+    hilo = (n >> 64) ^ (n & 0xFFFFFFFFFFFFFFFF)
+    h = ((hilo >> 32) & 0xFFFFFFFF) ^ (hilo & 0xFFFFFFFF)
+    red, green, blue = (h >> 16) & 255, (h >> 8) & 255, h & 255
+    mx = max(red, green, blue)
+    if mx > 0:
+        red, green, blue = int(red / mx * 255), int(green / mx * 255), int(blue / mx * 255)
+    return ((red << 16) | (green << 8) | blue) or 0x010101
+
+
+def opac_color(raw, uid, default_raw=None):
+    """Color con el que el juego pinta los claims de ese dueño: el suyo; si no lo tiene, el del default-player-config; si es 0, el automático."""
+    if uid in (OPAC_SERVER, OPAC_EXPIRED):
+        v = opac_parse_color(raw)
+        return "#%06x" % (v if v else 0xAA0000)  # ClaimsConstants.GLOBAL_CLAIM_DEFAULT_COLOR
+    v = opac_parse_color(raw)
+    if v is None:
+        v = opac_parse_color(default_raw)
+    if not v:
+        v = opac_auto_color(uid)
+    return "#%06x" % v
 
 
 def opac_cfg(src, rel):
@@ -1206,6 +1231,8 @@ def opac_claims(b, src, pre):
     owners = None
     if cf:
         owners = []
+        dcfg_rel = pre + "serverconfig/openpartiesandclaims-default-player-config.toml"
+        defcolor = opac_cfg(src, dcfg_rel)[0] if dcfg_rel in files else None
         for rel in cf:
             uid = rel[len(cdir):-4].lower()
             try:
@@ -1226,7 +1253,7 @@ def opac_claims(b, src, pre):
                 cfg = pre + "serverconfig/openpartiesandclaims-expired-claim-config.toml"
             color, cname = opac_cfg(src, cfg) if cfg in files else (None, "")
             name = cname or n.get("username") or {OPAC_SERVER: "Servidor", OPAC_EXPIRED: "Claims caducados"}.get(uid) or uid[:8]
-            owners.append({"uuid": uid, "name": str(name), "color": opac_color(color, uid) if uid != OPAC_EXPIRED or color else "#808080", "dims": dims})
+            owners.append({"uuid": uid, "name": str(name), "color": opac_color(color, uid, defcolor), "dims": dims})
     if len(_bkclaims) >= 3:
         _bkclaims.pop(next(iter(_bkclaims)))
     _bkclaims[key] = owners
@@ -1515,8 +1542,8 @@ def bm_claim_markers(owners, dim, q):
                 return out
             x0, x1, z0, z1 = xa * 16, (xb + 1) * 16, za * 16, (zb + 1) * 16
             n += 1
-            out.append(f'      "{o["uuid"][:8]}-{n}": {{ type: "shape", label: {q(o["name"])}, position: {{ x: {x0}, y: 64, z: {z0} }}, shape: [ {{ x: {x0}, z: {z0} }}, {{ x: {x1}, z: {z0} }}, {{ x: {x1}, z: {z1} }}, {{ x: {x0}, z: {z1} }} ], shape-y: 64, line-width: 2, '
-                       f'line-color: {{ r: {r}, g: {g}, b: {b}, a: 0.9 }}, fill-color: {{ r: {r}, g: {g}, b: {b}, a: 0.25 }}, depth-test: false, listed: false, sorting: 0, min-distance: 0, max-distance: 10000000 }}')
+            out.append(f'      "{o["uuid"][:8]}-{n}": {{ type: "shape", label: {q(o["name"])}, position: {{ x: {x0}, y: 64, z: {z0} }}, shape: [ {{ x: {x0}, z: {z0} }}, {{ x: {x1}, z: {z0} }}, {{ x: {x1}, z: {z1} }}, {{ x: {x0}, z: {z1} }} ], shape-y: 64, line-width: 0, '
+                       f'line-color: {{ r: {r}, g: {g}, b: {b}, a: 0 }}, fill-color: {{ r: {r}, g: {g}, b: {b}, a: 0.3 }}, depth-test: false, listed: false, sorting: 0, min-distance: 0, max-distance: 10000000 }}')
     return out
 
 
