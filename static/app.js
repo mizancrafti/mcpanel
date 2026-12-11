@@ -922,7 +922,11 @@ async function bkBlueMap(i) {
   try {
     const st = await api(`/api/servers/${cur}/backups/bluemap`);
     if (!st.setup.ok) {
-      box.innerHTML = `<div class="bpbox" style="margin-top:8px"><b>BlueMap no está configurado:</b> ${esc(st.setup.msg)}.<br>Descarga <code>bluemap-…-cli.jar</code> de <a href="https://github.com/BlueMap-Minecraft/BlueMap/releases" target="_blank">github.com/BlueMap-Minecraft/BlueMap/releases</a>, instala el Java que pida esa versión y pon en <code>config.json</code> del panel <code>"bluemap_cli": "/ruta/al/bluemap-cli.jar"</code> (opcional: <code>"bluemap_java"</code>, <code>"bluemap_xmx"</code>, <code>"bluemap_threads"</code>, <code>"bluemap_port"</code>).</div>`;
+      const su = st.setup;
+      box.innerHTML = `<div class="bpbox" style="margin-top:8px"><b>BlueMap no está listo:</b> ${esc(su.msg)}.
+        ${!su.have_cli ? `<div style="margin:6px 0"><button type="button" onclick="bkBmInstall(${i})">Descargar BlueMap CLI</button> <span class="mut">baja el último <code>bluemap-…-cli.jar</code> de GitHub a <code>${esc(su.cli)}</code></span></div>` : ''}
+        ${su.have_cli && su.java_required ? `<div class="mut">Instala Java ${su.java_required} o superior (en Arch, por ejemplo, <code>sudo pacman -S jre-openjdk-headless</code> si tu repositorio ya trae esa versión) y comprueba con <code>java -version</code>; si tienes varios, <code>"bluemap_java": "/ruta/al/java"</code> en <code>config.json</code>.</div>` : ''}
+        <div class="mut" style="margin-top:4px">Opciones de <code>config.json</code>: <code>"bluemap_cli"</code>, <code>"bluemap_java"</code>, <code>"bluemap_xmx"</code>, <code>"bluemap_threads"</code>, <code>"bluemap_port"</code>.</div></div>`;
       return;
     }
     if (!(st.state !== 'idle' && st.backup === b.id)) {
@@ -932,6 +936,12 @@ async function bkBlueMap(i) {
     }
     bkBmPoll();
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+async function bkBmInstall(i) {
+  const box = $('#bk-bm'); box.innerHTML = '<p class="mut">Descargando BlueMap CLI de GitHub...</p>';
+  try { await api('/api/bluemap/install', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({confirm: true})}); }
+  catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  bkBlueMap(i);
 }
 async function bkBmPoll() {
   const box = $('#bk-bm'); if (!box) return;

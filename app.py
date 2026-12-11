@@ -1496,11 +1496,89 @@ def bm_cli():
     return Path(CFG.get("bluemap_cli") or BM_DIR / "bluemap-cli.jar")
 
 
+_bm_req = {}
+
+
+def bm_java_required(cli):
+    """Versión de Java que pide el jar (sale del formato de clase de BlueMapCLI.class: 69 = Java 25)."""
+    try:
+        mt = cli.stat().st_mtime
+        if _bm_req.get(str(cli), (0, 0))[0] == mt:
+            return _bm_req[str(cli)][1]
+        with zipfile.ZipFile(cli) as z:
+            major = struct.unpack(">H", z.read("de/bluecolored/bluemap/cli/BlueMapCLI.class")[6:8])[0]
+        _bm_req[str(cli)] = (mt, major - 44)
+        return major - 44
+    except Exception:
+        return None
+
+
+def bm_java_found(java):
+    exe = shutil.which(java)
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=10)
+        m = re.search(r'version "(\d+)(?:\.(\d+))?', out.stderr + out.stdout)
+        if not m:
+            return None
+        return int(m.group(2)) if m.group(1) == "1" and m.group(2) else int(m.group(1))  # "1.8.0" = Java 8
+    except Exception:
+        return None
+
+
 def bm_status_info():
     cli, java = bm_cli(), CFG.get("bluemap_java", "java")
-    ok = cli.is_file() and bool(shutil.which(java))
-    msg = "" if ok else (f"no encuentro el jar de BlueMap CLI en {cli}" if not cli.is_file() else f"no encuentro «{java}» (la 5.x de BlueMap pide Java 25)")
-    return {"ok": ok, "cli": str(cli), "msg": msg}
+    have = cli.is_file()
+    req, found = (bm_java_required(cli) if have else None), bm_java_found(java)
+    msg = ""
+    if not have:
+        msg = f"no encuentro el jar de BlueMap CLI en {cli}"
+    elif found is None:
+        msg = f"no encuentro «{java}» (esa versión de BlueMap pide Java {req or '?'})"
+    elif req and found < req:
+        msg = f"esa versión de BlueMap pide Java {req} o superior y «{java}» es Java {found}"
+    try:
+        ver = (BM_DIR / "cli-version.txt").read_text().strip() if have else ""
+    except OSError:
+        ver = ""
+    return {"ok": not msg, "cli": str(cli), "msg": msg, "have_cli": have, "version": ver, "java_required": req, "java_found": found}
+
+
+BM_RELEASES = "https://github.com/BlueMap-Minecraft/BlueMap/releases"
+
+
+@app.post("/api/bluemap/install")
+def bluemap_install():
+    """Descarga el bluemap-cli.jar de la última versión publicada en GitHub (al sitio de «bluemap_cli», por defecto data/bluemap)."""
+    origin = request.headers.get("Origin", "")
+    if origin and urllib.parse.urlparse(origin).netloc != request.host:
+        return jsonify(error="petición rechazada (origen distinto)"), 403
+    if not (request.get_json(silent=True) or {}).get("confirm"):
+        return jsonify(error="falta la confirmación"), 400
+    try:
+        with urllib.request.urlopen(urllib.request.Request(BM_RELEASES + "/latest", headers={"User-Agent": "mcpanel"}), timeout=30) as r:
+            tag = r.geturl().rstrip("/").rsplit("/", 1)[-1]  # .../releases/tag/v5.31
+        if not re.fullmatch(r"v?[\w.\-]+", tag):
+            return jsonify(error="no he podido saber cuál es la última versión de BlueMap"), 502
+        url = f"{BM_RELEASES}/download/{tag}/bluemap-{tag.lstrip('v')}-cli.jar"
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "mcpanel"}), timeout=180) as r:
+            data = r.read(200 * 1024 * 1024)
+    except Exception as e:
+        return jsonify(error=f"no he podido descargar BlueMap CLI desde GitHub: {e}"), 502
+    dest = bm_cli()
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".part")
+        tmp.write_bytes(data)
+        with zipfile.ZipFile(tmp) as z:  # que sea de verdad el CLI y no una página de error
+            z.getinfo("de/bluecolored/bluemap/cli/BlueMapCLI.class")
+        tmp.replace(dest)
+        BM_DIR.mkdir(parents=True, exist_ok=True)
+        (BM_DIR / "cli-version.txt").write_text(tag)
+    except Exception as e:
+        return jsonify(error=f"el archivo descargado no es el CLI de BlueMap o no se puede guardar en {dest}: {e}"), 500
+    return jsonify(installed=True, **bm_status_info())
 
 
 def bm_hocon_str(x):
