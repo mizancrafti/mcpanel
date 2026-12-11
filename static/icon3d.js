@@ -138,7 +138,11 @@ function i3Hydrate() {
     const [server, ns, name] = img.dataset.i3.split('|');
     icon3d(server, ns, name).then(url => {
       if (url) { img.classList.add('i3'); img.src = url; }
-      else img.src = `/api/icon/${encodeURIComponent(server)}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}.png`;
+      else i3Model(server, ns, name).then(m => {
+        // GeckoLib: la textura de un item es un atlas con las piezas desplegadas, no un icono: se deja el nombre del item
+        if (m.kind === 'geo') img.dispatchEvent(new Event('error'));
+        else img.src = `/api/icon/${encodeURIComponent(server)}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}.png`;
+      });
     });
   });
 }

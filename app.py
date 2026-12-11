@@ -2122,6 +2122,22 @@ def deref_texture(tex, textures):
     return None
 
 
+def find_geo(server, ns, name):
+    """Modelo GeckoLib (assets/<ns>/geo/**/<name>.geo.json) de un item, si lo tiene: GeckoLib los dibuja con su propio renderizador."""
+    mods_dir = ROOT / server / "mods"
+    jars = sorted(mods_dir.glob("*.jar")) if mods_dir.is_dir() else []
+    jars += [Path(x) for x in CFG.get("assets_jars", []) if Path(x).is_file()]
+    want, tail = f"assets/{ns}/geo/", f"/{name}.geo.json"
+    for jar in jars:
+        try:
+            for n in jar_all_names(jar):
+                if n.startswith(want) and n.endswith(tail):
+                    return n[len("assets/" + ns + "/"):]
+        except Exception:
+            continue
+    return None
+
+
 def item_model(server, ns, name):
     """Descripción del modelo de un item para dibujarlo en 3D en el navegador (o {"kind": "flat"} si es plano o no se sabe)."""
     key = (server, ns, name)
@@ -2137,7 +2153,9 @@ def item_model(server, ns, name):
     res = {"kind": "flat"}
     try:
         m = resolve_model(server, ref)
-        if m and m["elements"] and not m["builtin"]:
+        if (not m or m["builtin"] in ("entity", "loader") or not m["elements"]) and find_geo(server, ns, name):
+            res = {"kind": "geo"}  # modelo GeckoLib: su textura es un atlas desplegado, no un icono
+        elif m and m["elements"] and not m["builtin"]:
             faces_tex, elements = set(), []
             for e in m["elements"][:64]:
                 if not (isinstance(e, dict) and isinstance(e.get("from"), list) and isinstance(e.get("to"), list)):
