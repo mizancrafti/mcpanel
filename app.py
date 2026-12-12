@@ -2107,7 +2107,7 @@ def jar_all_names(path):
     return names
 
 
-def asset_bytes(server, ns, rel):
+def mod_asset_bytes(server, ns, rel):
     """Un archivo de assets/<ns>/<rel> (modelo o textura): caché -> jars de mods y assets_jars -> descarga (solo vanilla)."""
     if not (ICON_RE.match(ns) and ASSET_REL_RE.match(rel) and ".." not in rel):
         return None
@@ -2149,7 +2149,7 @@ def asset_bytes(server, ns, rel):
 
 
 def asset_json(server, ns, rel):
-    raw = asset_bytes(server, ns, rel)
+    raw = mod_asset_bytes(server, ns, rel)
     if not raw:
         return None
     try:
@@ -2271,7 +2271,7 @@ def item_model(server, ns, name):
     if d:
         ref = pick_item_model(d.get("model"))
     if not ref:
-        ref = f"{ns}:item/{name}" if asset_bytes(server, ns, f"models/item/{name}.json") else f"{ns}:block/{name}"
+        ref = f"{ns}:item/{name}" if mod_asset_bytes(server, ns, f"models/item/{name}.json") else f"{ns}:block/{name}"
     res = {"kind": "flat"}
     try:
         m = resolve_model(server, ref)
@@ -2313,7 +2313,7 @@ def model_json(server, ns, name):
 @app.get("/api/tex/<server>/<ns>/<path:rel>.png")
 def texture_png(server, ns, rel):
     server_dir(server)
-    data = asset_bytes(server, ns, f"textures/{rel}.png")
+    data = mod_asset_bytes(server, ns, f"textures/{rel}.png")
     if not data:
         abort(404, "sin textura")
     return Response(data, mimetype="image/png", headers={"Cache-Control": "public, max-age=86400"})
