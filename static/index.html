@@ -83,6 +83,10 @@
   .cell img { width:72%; height:72%; image-rendering:pixelated; object-fit:cover; object-position:top; }
   .cell img.i3 { width:86%; height:86%; image-rendering:auto; object-fit:contain; object-position:center; }
   #log.hide-rc .rc { display:none; }
+  .split > .l .psel { background:var(--hover); box-shadow:inset 3px 0 0 var(--ac); padding-left:8px; margin-left:-4px; border-radius:3px; }
+  .split > .l .psel a { color:var(--fg); font-weight:700; }
+  a.psel { color:var(--fg); font-weight:700; border-bottom:2px solid var(--ac); text-decoration:none; }
+  .phead { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin:0 0 8px; padding-bottom:6px; border-bottom:1px solid var(--bd); } .phead b { font-size:18px; }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.62); z-index:50; display:flex; align-items:center; justify-content:center; padding:14px; }
   .modalbox { background:var(--card); border:1px solid var(--bd); border-radius:8px; padding:12px 14px; max-width:min(900px,100%); max-height:100%; overflow:auto; }
   .cell.bp { cursor:pointer; outline:1px solid var(--ac); outline-offset:-1px; } .bpbox { border-top:1px solid var(--bd); margin-top:8px; padding-top:8px; }

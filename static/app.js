@@ -873,7 +873,9 @@ async function delPlayer(u, nm) {
 async function showPlayer(u, nm) {
   bpCtx = null;
   const p = await api(`/api/servers/${cur}/players/${u}`);
-  $('#pl').innerHTML = `<p class="mut">Datos guardados el ${new Date(p.mtime*1000).toLocaleString()} (si está conectado, puede estar desfasado hasta el siguiente autoguardado). Solo lectura (abajo puedes borrar sus datos).</p>
+  document.querySelectorAll('.split > .l [data-u]').forEach(a => a.parentElement.classList.toggle('psel', a.dataset.u === u));  // se marca en la lista cuál está abierto
+  $('#pl').innerHTML = `<div class="phead"><b>${esc(nm || u.slice(0, 8))}</b><span class="mut">${esc(u)}</span></div>
+    <p class="mut">Datos guardados el ${new Date(p.mtime*1000).toLocaleString()} (si está conectado, puede estar desfasado hasta el siguiente autoguardado). Solo lectura (abajo puedes borrar sus datos).</p>
     <p>Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
     <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
     <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}
@@ -954,7 +956,8 @@ async function bkPlayer(i, u, nm) {
   const box = $('#bk-pl'); box.innerHTML = '<p class="mut">Cargando...</p>';
   try {
     const p = await api(`/api/servers/${cur}/backups/player?f=${encodeURIComponent(bkList[i].id)}&u=${u}`);
-    box.innerHTML = `<p style="margin:8px 0"><b>${esc(nm)}</b> en este backup · Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
+    document.querySelectorAll('#bk-pv a[data-u]').forEach(a => a.classList.toggle('psel', a.dataset.u === u));
+    box.innerHTML = `<div class="phead" style="margin-top:8px"><b>${esc(nm)}</b><span class="mut">${esc(u)} · en este backup</span></div><p style="margin:8px 0"><b>${esc(nm)}</b> en este backup · Vida ${p.health ?? '?'} · Comida ${p.food ?? '?'} · Nivel ${p.xp ?? '?'} · ${esc(p.dimension ?? '')} ${esc((p.pos || []).join(', '))}</p>
       <b>Armadura (casco→botas) y mano secundaria</b>${grid(p.inventory, [103, 102, 101, 100, -106], 5)}
       <b>Inventario</b>${grid(p.inventory, rng(9, 36), 9)}<b>Hotbar</b>${grid(p.inventory, rng(0, 9), 9)}<b>Ender chest</b>${grid(p.ender, rng(0, 27), 9)}${curiosHtml(p.curios)}
       ${(p.backpacks || []).length ? `<b>Mochilas (Sophisticated Backpacks)</b><div style="margin:6px 0 12px">${p.backpacks.map(bpLink).join('')}</div>` : ''}`;
