@@ -2464,7 +2464,7 @@ def index():
 
 # Cada servidor y pestaña tiene su URL:  /<servidor>/<pestaña>/   (y /<servidor>/archivos/<ruta>/ dentro de Archivos).
 # Todas sirven la misma página; el JavaScript lee la URL y muestra lo que toca.
-TAB_SLUGS = ("consola", "logs", "crashes", "archivos", "propiedades", "mods", "jugadores", "discord", "cerrado")
+TAB_SLUGS = ("consola", "logs", "crashes", "archivos", "propiedades", "mods", "jugadores", "backups", "discord", "cerrado")
 RESERVED_PATHS = ("api", "static")
 
 

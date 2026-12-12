@@ -11,7 +11,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>'
 const J = {'Content-Type': 'application/json'};
 let logTimer = null, cur = null, tab = 'console', es = null, es2 = null, path = '', ed = null, cfgPath = null;
 const JSONX = ['json', 'json5', 'jsonc'];
-const SLUG = {console:'consola', logs:'logs', crashes:'crashes', files:'archivos', props:'propiedades', mods:'mods', players:'jugadores', discord:'discord', fake:'cerrado'};
+const SLUG = {console:'consola', logs:'logs', crashes:'crashes', files:'archivos', props:'propiedades', mods:'mods', players:'jugadores', backups:'backups', discord:'discord', fake:'cerrado'};
 const TAB_OF = Object.fromEntries(Object.entries(SLUG).map(([k, v]) => [v, k]));
 const ic = (n, cls = '') => `<svg class="ic ${cls}"><use href="#i-${n}"/></svg>`;
 const TABS = {console:'Consola', logs:'Logs', crashes:'Crash reports', files:'Archivos', props:'Propiedades', mods:'Mods / Config', players:'Jugadores', backups:'Backups', discord:'Status Discord', fake:'Servidor cerrado'};
@@ -946,7 +946,7 @@ async function bkPreview(i) {
       <div id="bk-pl"></div>
       <div style="margin-top:10px">${p.has_map ? `<button type="button" onclick="bkMap(${i})">Ver mapa del mundo</button> <span class="mut">vista desde arriba, se arrastra y se hace zoom con la rueda; no extrae nada</span>` : '<span class="mut">Sin mapa: no encuentro regiones del overworld en el backup.</span>'}</div>
       <div id="bk-map"></div>
-      <div style="margin-top:10px"><button type="button" onclick="bkBlueMap(${i})">Mapa 3D (BlueMap)</button>
+      <div style="margin-top:10px"><button type="button" onclick="bkBlueMap(${i})">Mapa con BlueMap</button>
         <select id="bk-bmmode" onchange="try{localStorage.setItem('mcpanel.bmmode',this.value)}catch{}" title="Cuanto más completo, más tarda">
           <option value="fast">Rápido: 1500 bloques alrededor del spawn y los jugadores, solo vista plana</option>
           <option value="normal">Normal: 4000 bloques, con la capa 3D</option>
@@ -968,7 +968,7 @@ async function bkPlayer(i, u, nm) {
       ${(p.backpacks || []).length ? `<b>Mochilas (Sophisticated Backpacks)</b><div style="margin:6px 0 12px">${p.backpacks.map(bpLink).join('')}</div>` : ''}`;
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
-// Mapa 3D con BlueMap (opcional): el panel extrae el backup, lo renderiza con el CLI y deja abierto su visor en un puerto propio
+// Mapa con BlueMap (opcional): el panel extrae el backup, lo renderiza con el CLI y deja abierto su visor en un puerto propio
 let bkBmT = null, bkBmAsked = false;
 function bkBmModeInit() { try { const m = localStorage.getItem('mcpanel.bmmode'), el = $('#bk-bmmode'); if (el && m) el.value = m; } catch {} }
 async function bkBlueMap(i) {
