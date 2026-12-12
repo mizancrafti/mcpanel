@@ -946,9 +946,14 @@ async function bkPreview(i) {
       <div id="bk-pl"></div>
       <div style="margin-top:10px">${p.has_map ? `<button type="button" onclick="bkMap(${i})">Ver mapa del mundo</button> <span class="mut">vista desde arriba, se arrastra y se hace zoom con la rueda; no extrae nada</span>` : '<span class="mut">Sin mapa: no encuentro regiones del overworld en el backup.</span>'}</div>
       <div id="bk-map"></div>
-      <div style="margin-top:10px"><button type="button" onclick="bkBlueMap(${i})">Mapa 3D (BlueMap)</button> <span class="mut">renderiza una copia del mundo con BlueMap (tarda; opcional)</span></div>
+      <div style="margin-top:10px"><button type="button" onclick="bkBlueMap(${i})">Mapa 3D (BlueMap)</button>
+        <select id="bk-bmmode" onchange="try{localStorage.setItem('mcpanel.bmmode',this.value)}catch{}" title="Cuanto más completo, más tarda">
+          <option value="fast">Rápido: 1500 bloques alrededor del spawn y los jugadores, solo vista plana</option>
+          <option value="normal">Normal: 4000 bloques, con la capa 3D</option>
+          <option value="full">Completo: todo el mundo y las 3 dimensiones</option></select>
+        <span class="mut">renderiza una copia del mundo con BlueMap (tarda; opcional)</span></div>
       <div id="bk-bm"></div></div>`;
-    box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+    box.scrollIntoView({behavior: 'smooth', block: 'nearest'}); bkBmModeInit();
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 async function bkPlayer(i, u, nm) {
@@ -965,6 +970,7 @@ async function bkPlayer(i, u, nm) {
 }
 // Mapa 3D con BlueMap (opcional): el panel extrae el backup, lo renderiza con el CLI y deja abierto su visor en un puerto propio
 let bkBmT = null, bkBmAsked = false;
+function bkBmModeInit() { try { const m = localStorage.getItem('mcpanel.bmmode'), el = $('#bk-bmmode'); if (el && m) el.value = m; } catch {} }
 async function bkBlueMap(i) {
   const box = $('#bk-bm'), b = bkList[i];
   clearTimeout(bkBmT);
@@ -978,10 +984,11 @@ async function bkBlueMap(i) {
         <div class="mut" style="margin-top:4px">Opciones de <code>config.json</code>: <code>"bluemap_cli"</code>, <code>"bluemap_java"</code>, <code>"bluemap_xmx"</code>, <code>"bluemap_threads"</code>, <code>"bluemap_port"</code>.</div></div>`;
       return;
     }
-    if (!(st.state !== 'idle' && st.backup === b.id)) {
+    const mode = ($('#bk-bmmode') || {}).value || 'fast';
+    if (!(st.state !== 'idle' && st.backup === b.id && st.mode === mode)) {
       if (!bkBmAsked && !confirm('BlueMap descarga el cliente de Minecraft (de Mojang) para sacar las texturas de los bloques: al continuar aceptas su EULA.\n\nSe extrae una copia del mundo del backup (hace falta espacio libre) y renderizarlo puede tardar de minutos a horas según el tamaño y gasta CPU del servidor. ¿Continuar?')) return;
       bkBmAsked = true;
-      await api(`/api/servers/${cur}/backups/bluemap`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({f: b.id, accept: true})});
+      await api(`/api/servers/${cur}/backups/bluemap`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({f: b.id, accept: true, mode})});
     }
     bkBmPoll();
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
@@ -998,7 +1005,8 @@ async function bkBmPoll() {
     const st = await api(`/api/servers/${cur}/backups/bluemap`), url = st.port ? `${location.protocol}//${location.hostname}:${st.port}/` : '';
     const run = ['starting', 'extracting', 'rendering'].includes(st.state), pct = st.total ? Math.round(100 * st.done / st.total) : 0;
     box.innerHTML = `<div class="bpbox" style="margin-top:8px">${st.state === 'error' ? `<span class="err">BlueMap falló:</span><pre style="white-space:pre-wrap">${esc(st.msg)}</pre>` : `<b>${{starting: 'Preparando', extracting: 'Extrayendo el mundo', rendering: 'Renderizando', ready: 'BlueMap listo', stopped: 'BlueMap cerrado', idle: ''}[st.state] || ''}</b> <span class="mut">${esc(st.msg || '')}</span>`}
-      ${st.state === 'extracting' ? `<div style="background:#2a2f36;height:8px;border-radius:4px;margin-top:6px"><div style="background:#4aa3ff;height:8px;border-radius:4px;width:${pct}%"></div></div>` : ''}
+      ${st.mode && st.modes ? `<span class="mut">· modo ${esc(st.modes[st.mode] || st.mode)}${st.regions ? ' · ' + st.regions + ' regiones' : ''}${st.started ? ' · ' + Math.round((Date.now() / 1000 - st.started) / 60) + ' min' : ''}</span>` : ''}
+      ${st.state === 'extracting' || (st.state === 'rendering' && st.progress != null) ? `<div style="background:#2a2f36;height:8px;border-radius:4px;margin-top:6px"><div style="background:#4aa3ff;height:8px;border-radius:4px;width:${st.state === 'extracting' ? pct : Math.min(100, st.progress)}%"></div></div>${st.state === 'rendering' ? `<span class="mut">${st.progress}% renderizado</span>` : ''}` : ''}
       ${st.state === 'rendering' && st.log ? `<pre style="white-space:pre-wrap;font-size:11px;max-height:120px;overflow:auto">${esc(st.log)}</pre>` : ''}
       <div style="margin-top:6px">${st.web_ready ? `<a href="${esc(url)}" target="_blank">Abrir BlueMap (${esc(url)})</a> ` : ''}${st.state !== 'idle' && st.state !== 'stopped' ? `<button type="button" onclick="bkBmStop()">Cerrar BlueMap</button>` : ''}</div>
       ${st.state === 'rendering' ? '<span class="mut">El visor ya se puede abrir: el mapa se va completando según se renderiza.</span>' : ''}</div>`;

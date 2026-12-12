@@ -1598,6 +1598,36 @@ def bluemap_install():
     return jsonify(installed=True, **bm_status_info())
 
 
+# Modos: lo que más tarda es renderizar todo el mundo y las tres dimensiones, así que por defecto solo se hace un radio alrededor del spawn y
+# de los jugadores, solo el overworld y solo la vista plana (sin la capa hires 3D, que es lo más lento).
+BM_MODES = {
+    "fast": {"label": "Rápido", "radius": 1500, "dims": ["overworld"], "flat_only": True},
+    "normal": {"label": "Normal", "radius": 4000, "dims": ["overworld"], "flat_only": False},
+    "full": {"label": "Completo", "radius": 0, "dims": ["overworld", "nether", "end"], "flat_only": False},
+}
+BM_REGION_DIRS = {"overworld": ("region/", "dimensions/minecraft/overworld/region/"), "nether": ("DIM-1/region/", "dimensions/minecraft/the_nether/region/"),
+                  "end": ("DIM1/region/", "dimensions/minecraft/the_end/region/")}
+BM_REGION_RE = re.compile(r"^(.*/)?r\.(-?\d+)\.(-?\d+)\.mca$")
+
+
+def bm_threads():
+    return int(CFG.get("bluemap_threads") or max(2, (os.cpu_count() or 4) - 2))
+
+
+def bm_boxes(radius, centers):
+    """Cajas (min-x, max-x, min-z, max-z) de `radius` bloques alrededor de cada punto; vacías si no hay límite."""
+    if not radius:
+        return []
+    return [(int(x) - radius, int(x) + radius, int(z) - radius, int(z) + radius) for x, z in centers]
+
+
+def bm_region_wanted(rx, rz, boxes):
+    if not boxes:
+        return True
+    x0, z0 = rx * 512, rz * 512
+    return any(b[0] <= x0 + 511 and b[1] >= x0 and b[2] <= z0 + 511 and b[3] >= z0 for b in boxes)
+
+
 def bm_hocon_str(x):
     return json.dumps(str(x), ensure_ascii=False)
 
@@ -1642,14 +1672,14 @@ def bm_claim_markers(owners, dim, q):
     return out
 
 
-def bm_write_config(root, port, dims, players, claims=None):
+def bm_write_config(root, port, dims, players, claims=None, mode="fast", boxes=None):
     cfg = root / "config"
     (cfg / "maps").mkdir(parents=True, exist_ok=True)
     (cfg / "storages").mkdir(exist_ok=True)
     (root / "logs").mkdir(exist_ok=True)
     (BM_DIR / "data").mkdir(parents=True, exist_ok=True)
     q = bm_hocon_str
-    (cfg / "core.conf").write_text(f'accept-download: true\ndata: {q(BM_DIR / "data")}\nrender-thread-count: {int(CFG.get("bluemap_threads", 2))}\nmetrics: false\nlog: {{ file: {q(root / "logs" / "core.log")}, append: false }}\n', encoding="utf-8")
+    (cfg / "core.conf").write_text(f'accept-download: true\ndata: {q(BM_DIR / "data")}\nrender-thread-count: {bm_threads()}\nmetrics: false\nlog: {{ file: {q(root / "logs" / "core.log")}, append: false }}\n', encoding="utf-8")
     (cfg / "webapp.conf").write_text(f'enabled: true\nwebroot: {q(root / "web")}\nupdate-settings-file: true\nuse-cookies: false\n', encoding="utf-8")
     (cfg / "webserver.conf").write_text(f'enabled: true\nwebroot: {q(root / "web")}\nip: {q(CFG.get("bluemap_bind", "0.0.0.0"))}\nport: {port}\nsse-enabled: false\nlog: {{ file: {q(root / "logs" / "web.log")}, append: false }}\n', encoding="utf-8")
     (cfg / "storages" / "file.conf").write_text(f'storage-type: file\nroot: {q(root / "web" / "maps")}\ncompression: gzip\n', encoding="utf-8")
@@ -1666,16 +1696,36 @@ def bm_write_config(root, port, dims, players, claims=None):
             sets_l.append('  claims: { label: "Claims (OpenPAC)", toggleable: true, default-hidden: false, sorting: 1, markers: {\n' + "\n".join(cm) + '\n  } }')
         sets = "marker-sets: {\n" + "\n".join(sets_l) + "\n}\n" if sets_l else "marker-sets: {}\n"
         mask = "render-mask: [ { }, { subtract: true, min-y: 90, max-y: 127 } ]\n" if mid == "nether" else ""
+        if boxes and mid == "overworld":  # solo se renderiza el radio pedido
+            mask = "render-mask: [\n" + ",\n".join(f"  {{ min-x: {a}, max-x: {b}, min-z: {c}, max-z: {d} }}" for a, b, c, d in boxes) + "\n]\n"
+        if BM_MODES[mode]["flat_only"]:  # sin la capa hires ni las vistas 3D: mucho más rápido y ocupa mucho menos
+            mask += "enable-hires: false\nenable-perspective-view: false\nenable-free-flight-view: false\n"
         (cfg / "maps" / f"{mid}.conf").write_text(f'world: {q(root / "world")}\ndimension: {q(dim)}\nname: {q(label)}\nsorting: {i}\nsky-color: {q(sky)}\nvoid-color: "#000000"\nambient-light: {amb}\nremove-caves-below-y: {caves}\n{mask}storage: "file"\n{sets}', encoding="utf-8")
 
 
-def bm_extract(src, pre, dest, st):
+def bm_extract(src, pre, dest, st, dims, boxes):
+    """Extrae solo lo que BlueMap lee: level.dat y las regiones (dentro del radio, si lo hay) de las dimensiones pedidas."""
     files = src.files()
-    picks = [r for r in files if r.startswith(pre)]
+    picks, have = [], set()
+    for r in files:
+        if not r.startswith(pre):
+            continue
+        rel = r[len(pre):]
+        if rel == "level.dat":
+            picks.append(r)
+            continue
+        m = BM_REGION_RE.match(rel)
+        if not m:
+            continue
+        for dim, dirs in BM_REGION_DIRS.items():
+            if dim in dims and (m.group(1) or "") in dirs:
+                have.add(dim)
+                if bm_region_wanted(int(m.group(2)), int(m.group(3)), boxes if dim == "overworld" else []):
+                    picks.append(r)
     total = sum(files[r] for r in picks)
     if shutil.disk_usage(BM_DIR).free < total * 1.3 + 256 * 1024 * 1024:
         raise RuntimeError(f"no hay espacio para extraer el mundo ({total / 1e9:.1f} GB)")
-    st.update(state="extracting", total=total, done=0, msg="Extrayendo el mundo del backup...")
+    st.update(state="extracting", total=total, done=0, regions=len(picks) - 1, msg=f"Extrayendo {len(picks) - 1} regiones del backup...")
     dest = dest.resolve()
     for rel in picks:
         out = (dest / rel[len(pre):]).resolve()
@@ -1689,6 +1739,7 @@ def bm_extract(src, pre, dest, st):
                     break
                 fo.write(chunk)
                 st["done"] += len(chunk)
+    return have
 
 
 def bm_free_port():
@@ -1725,12 +1776,20 @@ def bm_stop(job=None):
     job["msg"] = "BlueMap cerrado"
 
 
-def bm_run(job, name, bid, accept):
+def bm_run(job, name, bid, accept, mode="fast"):
     root, st = job["root"], job
+    mc = BM_MODES[mode]
     try:
         b, src, pre = open_backup(name, bid)
         try:
             players = backup_players(src, pre, name, with_pos=True)
+            try:  # centros del radio: el spawn y la última posición de cada jugador en el overworld
+                sp = level_info(src, pre)["spawn"] or [0, 0, 0]
+                centers = [(sp[0], sp[2])]
+            except Exception:
+                centers = [(0, 0)]
+            centers += [(p["pos"][0], p["pos"][2]) for p in players if p.get("pos") and len(p["pos"]) == 3 and (p.get("dimension") or "minecraft:overworld") == "minecraft:overworld"]
+            boxes = bm_boxes(mc["radius"], centers)
             try:
                 claims = opac_claims(b, src, pre)  # los claims de OpenPAC salen como marcadores
             except Exception:
@@ -1739,26 +1798,23 @@ def bm_run(job, name, bid, accept):
             if not done:
                 shutil.rmtree(root / "world", ignore_errors=True)
                 root.mkdir(parents=True, exist_ok=True)
-                bm_extract(src, pre, root / "world", st)
+                have = bm_extract(src, pre, root / "world", st, mc["dims"], boxes)
         finally:
             src.close()
-        w = root / "world"
         dims = {"overworld": BM_DIMS["overworld"]}
-        if done or (w / "DIM-1").is_dir() or (w / "dimensions/minecraft/the_nether").is_dir():
-            dims["nether"] = BM_DIMS["nether"]
-        if done or (w / "DIM1").is_dir() or (w / "dimensions/minecraft/the_end").is_dir():
-            dims["end"] = BM_DIMS["end"]
         if done:  # ya renderizado antes: solo se abre el visor
             dims = {m.stem: BM_DIMS[m.stem] for m in (root / "config" / "maps").glob("*.conf") if m.stem in BM_DIMS} or dims
+        else:
+            dims = {d: BM_DIMS[d] for d in mc["dims"] if d in have} or dims
         port = bm_free_port()
         job["port"] = port
-        bm_write_config(root, port, dims, players, claims)
+        bm_write_config(root, port, dims, players, claims, mode, boxes)
         java, cli = CFG.get("bluemap_java", "java"), str(bm_cli())
         env = {**os.environ}
         low = lambda: os.nice(10)  # el panel y el servidor de Minecraft primero
         if not done:
-            st.update(state="rendering", msg="Renderizando con BlueMap (la primera vez descarga los recursos de Minecraft)...")
-            job["render"] = subprocess.Popen([java, f"-Xmx{CFG.get('bluemap_xmx', '2G')}", "-jar", cli, "-c", str(root / "config"), "-r"],
+            st.update(state="rendering", msg=f"Renderizando ({mc['label']}, {bm_threads()} hilos; la primera vez descarga los recursos de Minecraft)...")
+            job["render"] = subprocess.Popen([java, f"-Xmx{CFG.get('bluemap_xmx', '3G')}", "-jar", cli, "-c", str(root / "config"), "-r"],
                                              cwd=root, stdout=open(root / "logs" / "render.out", "w"), stderr=subprocess.STDOUT, preexec_fn=low, env=env)
             t0 = time.time()
             while not (root / "web" / "index.html").is_file():  # el render genera la web al empezar
@@ -1767,7 +1823,7 @@ def bm_run(job, name, bid, accept):
                 time.sleep(1)
         if (root / "web" / "index.html").is_file():
             job["web"] = subprocess.Popen([java, "-Xmx256M", "-jar", cli, "-c", str(root / "config"), "-w"],
-                                          cwd=root, stdout=open(root / "logs" / "web.out", "w"), stderr=subprocess.STDOUT, preexec_fn=low, env=env)
+                                          cwd=root, stdout=open(root / "logs" / "web.out", "w"), stderr=subprocess.STDOUT, env=env)
             job["web_ok"] = True
         if not done:
             rc = job["render"].wait()
@@ -1799,16 +1855,19 @@ def backup_bluemap_start(name):
         return jsonify(error=info["msg"]), 400
     if not body.get("accept"):
         return jsonify(error="hay que aceptar que BlueMap descargue el cliente de Minecraft (EULA de Mojang)"), 400
+    mode = body.get("mode", "fast")
+    if mode not in BM_MODES:
+        abort(400)
     cur = BM_JOB.get("cur")
-    key = map_cache_dir(b).name
+    key = f"{map_cache_dir(b).name}-{mode}"
     if cur and cur["key"] == key and cur["state"] in ("starting", "extracting", "rendering", "ready"):
         return jsonify(ok=True)
     if cur:
         bm_stop(cur)
     BM_DIR.mkdir(parents=True, exist_ok=True)
-    job = {"key": key, "root": BM_DIR / key, "state": "starting", "msg": "Preparando...", "backup": bid, "server": name, "started": int(time.time()), "done": 0, "total": 0}
+    job = {"key": key, "root": BM_DIR / key, "state": "starting", "msg": "Preparando...", "backup": bid, "mode": mode, "server": name, "started": int(time.time()), "done": 0, "total": 0}
     BM_JOB["cur"] = job
-    threading.Thread(target=bm_run, args=(job, name, bid, True), daemon=True).start()
+    threading.Thread(target=bm_run, args=(job, name, bid, True, mode), daemon=True).start()
     ttl = float(CFG.get("bluemap_max_minutes", 120)) * 60
     t = threading.Timer(ttl, lambda: bm_stop(job) if BM_JOB.get("cur") is job else None)
     t.daemon = True
@@ -1823,8 +1882,11 @@ def backup_bluemap_status(name):
     info = bm_status_info()
     if not job or job["server"] != name:
         return jsonify(state="idle", setup=info)
-    out = {k: job.get(k) for k in ("state", "msg", "port", "backup", "done", "total", "started")}
+    out = {k: job.get(k) for k in ("state", "msg", "port", "backup", "done", "total", "started", "mode", "regions")}
     out["log"] = bm_tail(job["root"] / "logs" / "render.out", 6) if job["state"] in ("rendering", "error") else ""
+    pcts = re.findall(r"(\d{1,3}(?:[.,]\d+)?)\s*%", bm_tail(job["root"] / "logs" / "render.out", 30)) if job["state"] == "rendering" else []
+    out["progress"] = float(pcts[-1].replace(",", ".")) if pcts else None  # el último porcentaje que escribió BlueMap
+    out["modes"] = {k: v["label"] for k, v in BM_MODES.items()}
     out["web_ready"] = bool(job.get("web_ok"))
     return jsonify(**out, setup=info)
 
