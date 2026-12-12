@@ -1745,7 +1745,7 @@ def bm_run(job, name, bid, accept):
         low = lambda: os.nice(10)  # el panel y el servidor de Minecraft primero
         if not done:
             st.update(state="rendering", msg="Renderizando con BlueMap (la primera vez descarga los recursos de Minecraft)...")
-            job["render"] = subprocess.Popen([java, f"-Xmx{CFG.get('bluemap_xmx', '2G')}", "-jar", cli, "--config-folder", str(root / "config"), "--render"],
+            job["render"] = subprocess.Popen([java, f"-Xmx{CFG.get('bluemap_xmx', '2G')}", "-jar", cli, "-c", str(root / "config"), "-r"],
                                              cwd=root, stdout=open(root / "logs" / "render.out", "w"), stderr=subprocess.STDOUT, preexec_fn=low, env=env)
             t0 = time.time()
             while not (root / "web" / "index.html").is_file():  # el render genera la web al empezar
@@ -1753,7 +1753,7 @@ def bm_run(job, name, bid, accept):
                     break
                 time.sleep(1)
         if (root / "web" / "index.html").is_file():
-            job["web"] = subprocess.Popen([java, "-Xmx256M", "-jar", cli, "--config-folder", str(root / "config"), "--web"],
+            job["web"] = subprocess.Popen([java, "-Xmx256M", "-jar", cli, "-c", str(root / "config"), "-w"],
                                           cwd=root, stdout=open(root / "logs" / "web.out", "w"), stderr=subprocess.STDOUT, preexec_fn=low, env=env)
             job["web_ok"] = True
         if not done:
