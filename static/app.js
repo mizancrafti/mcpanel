@@ -808,7 +808,7 @@ async function openCfg(p, mode, text) {
   $('#c-save').onclick = async () => {
     const t = getText();
     if (JSONX.includes(ext)) { try { parseJsonc(t); } catch (e) { if (!confirm('No parece JSON válido (' + e.message + '). ¿Guardar igualmente?')) return; } }
-    await put(p, t); alert('Guardado. Reinicia el servidor para aplicar.');
+    await put(p, t); alert('Guardado. Reinicia el servidor para aplicar, o haz /reload en la consola o a través del chat (si el mod lo admite).');
   };
   const mb2 = $('#c-mode');
   if (mb2) { mb2.textContent = canForm ? 'Ver como texto' : 'Ver como formulario'; mb2.onclick = () => openCfg(p, canForm ? 'raw' : 'form', getText()); }
