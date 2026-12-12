@@ -769,6 +769,19 @@ def player_dirs(name):
     return [p for p in (d / world / "playerdata", d / world / "players" / "data") if p.is_dir()]
 
 
+@app.get("/api/servers/<name>/teams")
+def teams(name):
+    """Nombres de los teams del scoreboard (world/data/scoreboard.dat) para el autocompletado de la consola."""
+    d = server_dir(name)
+    out = []
+    try:
+        n = nbt_parse((d / read_props(d).get("level-name", "world") / "data" / "scoreboard.dat").read_bytes())
+        out = [t["Name"] for t in (n.get("data", n).get("Teams") or []) if isinstance(t, dict) and t.get("Name")]
+    except Exception:
+        pass
+    return jsonify(teams=sorted(set(out), key=str.lower))
+
+
 @app.get("/api/servers/<name>/players")
 def players(name):
     d = server_dir(name)
