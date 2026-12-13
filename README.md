@@ -154,7 +154,7 @@ Variable de entorno `MCPANEL_CONFIG`: ruta alternativa al archivo de configuraci
 
 ```
 app.py              backend (Flask + waitress)
-static/             interfaz (HTML + JavaScript sin dependencias; icon3d.js dibuja los iconos 3D)
+static/             interfaz (index.html, style.css y JavaScript sin dependencias; icon3d.js dibuja los iconos 3D)
 scripts/            mc-rcon (cliente RCON), mc-stop.sh (cuenta atrás), mc-prestart.sh (libera el puerto),
                     mc-log (anota los avisos en logs/panel.log), mc-discord (manda la cuenta atrás al chat de Discord)
 deploy/             plantilla del servicio de systemd
