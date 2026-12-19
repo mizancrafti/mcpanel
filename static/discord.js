@@ -1,6 +1,6 @@
 // pestaña Status Discord: embed de estado, chat y calibración
 // ---------- Discord: un embed con el estado del servidor que el bot EDITA (no manda uno nuevo cada vez)
-const DC_NAMES = {status:'Estado', players:'Jugadores', playerlist:'Lista de jugadores', tps:'TPS', mspt:'MSPT', cpu:'CPU', ram:'RAM', uptime:'Tiempo activo', version:'Versión', address:'IP / dirección', gamemode:'Modo de juego', difficulty:'Dificultad', world:'Mundo', motd:'MOTD'};
+const DC_NAMES = {status:'Estado', players:'Jugadores', playerlist:'Lista de jugadores', tps:'TPS', mspt:'MSPT', cpu:'CPU', ram:'RAM', uptime:'Tiempo activo', version:'Versión', address:'IP / dirección', gamemode:'Modo de juego', difficulty:'Dificultad', world:'Mundo', motd:'MOTD', lastjoin:'Última conexión', peak24:'Pico 24 h'};
 let dcT = null, dcView = '', dcLast = null;
 function dcTs(s, f) {  // marcas <t:UNIX:formato> de Discord
   const d = new Date(s * 1000), L = (o) => d.toLocaleString(undefined, o);
@@ -72,7 +72,7 @@ function dcCollect() {
   return cfg;
 }
 async function dcPreview() {
-  if (!$('#dc-pv')) return;
+  if (!$('#dc-pv') || !$('#dc-enabled').checked) return;
   try {
     const r = await api(`/api/servers/${cur}/discord/preview`, {method:'POST', headers:J, body:JSON.stringify({cfg: dcCollect(), as: dcView})});
     if (!$('#dc-pv')) return;
@@ -83,8 +83,16 @@ async function dcPreview() {
   } catch (e) { if ($('#dc-pv')) $('#dc-pv').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 const DC_DEPS = [  // [id del campo, cuándo tiene sentido enseñarlo]: se esconde lo que no aplica con la configuración actual
-  ['token', f => f.mode === 'bot'], ['channel_id', f => f.mode === 'bot'], ['chat_channel_id', f => f.mode === 'bot'], ['chat_webhook', f => f.mode === 'webhook'], ['chat_webhook_name', f => f.mode === 'webhook'], ['chat_avatar_mode', f => f.mode === 'webhook'], ['chat_avatar', f => f.mode === 'webhook' && f.chat_avatar_mode === 'url'],
-  ['webhook', f => f.mode === 'webhook'], ['webhook_name', f => f.mode === 'webhook'], ['webhook_avatar_mode', f => f.mode === 'webhook'], ['webhook_avatar', f => f.mode === 'webhook' && f.webhook_avatar_mode === 'url'],
+  // «Conexión» (modo, token, canal, webhook) la usan el estado y el chat: se enseña si cualquiera de los dos está activado
+  ['mode', f => f.enabled || f.chat_relay], ['token', f => (f.enabled || f.chat_relay) && f.mode === 'bot'], ['channel_id', f => (f.enabled || f.chat_relay) && f.mode === 'bot'],
+  ['webhook', f => (f.enabled || f.chat_relay) && f.mode === 'webhook'],
+  // lo del chat solo si está activado
+  ['chat_channel_id', f => f.chat_relay && f.mode === 'bot'], ['chat_webhook', f => f.chat_relay && f.mode === 'webhook'], ['chat_format', f => f.chat_relay],
+  ['chat_webhook_name', f => f.chat_relay && f.mode === 'webhook'], ['chat_avatar_mode', f => f.chat_relay && f.mode === 'webhook'],
+  ['chat_avatar', f => f.chat_relay && f.mode === 'webhook' && f.chat_avatar_mode === 'url'], ['chattest', f => f.chat_relay], ['chatlog', f => f.chat_relay],
+  // identidad del webhook y ritmo del estado: solo con el estado activado
+  ['interval', f => f.enabled], ['webhook_name', f => f.enabled && f.mode === 'webhook'], ['webhook_avatar_mode', f => f.enabled && f.mode === 'webhook'],
+  ['webhook_avatar', f => f.enabled && f.mode === 'webhook' && f.webhook_avatar_mode === 'url'],
   ['thumbnail', f => f.thumbnail_mode === 'url'], ['closed_media', f => f.thumbnail_mode !== 'none' || !!f.image.trim()],
   ['playerlist_style', f => dcOn(f, 'playerlist')], ['tps_command', f => dcOn(f, 'tps') || dcOn(f, 'mspt') || dcUses(f, 'tps') || dcUses(f, 'mspt')],
   ['divider_scale', f => f.fields.some(x => x.id.startsWith('divider') && x.on && x.auto)], ['calbtn', f => f.fields.some(x => x.id.startsWith('divider') && x.on && x.auto)],
@@ -96,6 +104,8 @@ const dcUses = (f, name) => { const re = new RegExp('\\{' + name + '\\}'); retur
 function dcDeps() {
   const f = dcCollect();
   DC_DEPS.forEach(([id, ok]) => { const el = $('#dc-' + id), row = el && el.closest('.prow'); if (row) row.style.display = ok(f) ? '' : 'none'; });
+  // bloques enteros: con la conexión («Activado») apagada se esconde todo lo del estado en Discord y queda solo lo del chat
+  document.querySelectorAll('[data-dcw="enabled"]').forEach(el => { el.style.display = f.enabled ? '' : 'none'; });
 }
 function dcPreviewSoon() { clearTimeout(dcT); dcT = setTimeout(dcPreview, 500); }
 function dcSetView(v) { dcView = v; document.querySelectorAll('.dcview a').forEach(a => a.classList.toggle('on', a.dataset.v === v)); dcPreview(); }
@@ -159,7 +169,18 @@ async function tabDiscord() {
   const sel = (id, label, val, opts) => `<div class="prow"><label>${label}</label><div class="f"><select id="dc-${id}">${opts.map(([v, n]) => `<option value="${v}" ${val === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div></div>`;
   $('#tab').innerHTML = `<div class="split dcs"><div class="rr">
     <p class="mut" style="margin-top:0">Un embed en Discord con el estado del servidor. El bot <b>edita siempre el mismo mensaje</b> (si lo borras, crea otro). Se actualiza cada cierto tiempo y al momento si el servidor se enciende/apaga o entra o sale alguien.</p>
-    <div id="dc-st" class="${d.last_error ? 'err' : 'mut'}">${d.last_error ? 'Último error: ' + esc(d.last_error) : d.last_ok ? 'Última actualización correcta: ' + new Date(d.last_ok * 1000).toLocaleString() : 'Aún no se ha enviado nada.'}${d.message_id ? ' · mensaje ' + esc(d.message_id) : ''}</div>
+    <div id="dc-st" data-dcw="enabled" class="${d.last_error ? 'err' : 'mut'}">${d.last_error ? 'Último error: ' + esc(d.last_error) : d.last_ok ? 'Última actualización correcta: ' + new Date(d.last_ok * 1000).toLocaleString() : 'Aún no se ha enviado nada.'}${d.message_id ? ' · mensaje ' + esc(d.message_id) : ''}</div>
+    <h4>Chat</h4>
+    <p class="mut" style="margin:0 0 6px">Opcional y <b>apagado por defecto</b>. Lo que el panel difunde con <code>tellraw</code> y no pasa por el chat del juego: el <b>say</b> de la consola y los <b>avisos de la cuenta atrás</b> al apagar o reiniciar (los manda <code>mc-stop.sh</code> con <code>mc-discord</code>). Usa el bot o el webhook de «Conexión». <b>Si ya tienes un mod que pasa el chat de Minecraft a Discord y retransmite esto, no lo actives: saldría duplicado.</b></p>
+    ${ck('chat_relay', 'Enviar el say y la cuenta atrás al chat de Discord', c.chat_relay)}
+    ${t('chat_channel_id', 'ID del canal de chat<small>Vacío = el mismo canal del estado. Pon aquí el canal donde el mod de Discord ↔ Minecraft pone el chat.</small>', c.chat_channel_id, '123456789012345678', 240)}
+    <div class="prow"><label>URL del webhook del chat<small>Solo en modo webhook; vacía = el mismo webhook del estado. No se muestra una vez guardada.</small></label><div class="f"><input type="text" id="dc-chat_webhook" autocomplete="off" placeholder="${d.chat_webhook_set ? '•••••• guardada (déjalo vacío para conservarla)' : 'https://discord.com/api/webhooks/...'}" style="width:360px;max-width:100%">${d.chat_webhook_set ? ' <label class="mut"><input type="checkbox" id="dc-clrchook"> borrar</label>' : ''}</div></div>
+    ${t('chat_format', 'Formato del mensaje<small>Puedes usar {tag} (la etiqueta del say, p. ej. [server]), {message} y {server}. Admite markdown de Discord.</small>', c.chat_format, '📢 **{tag}** {message}', 300)}
+    ${t('chat_webhook_name', 'Nombre del webhook del chat<small>Distinto del nombre del estado. Admite {server}. Solo modo webhook (con un bot, el chat sale con el nombre y avatar del bot).</small>', c.chat_webhook_name, '{server} · chat', 240)}
+    ${sel('chat_avatar_mode', 'Avatar del webhook del chat<small>«Icono del servidor» pone server-icon.png como avatar de este webhook (la primera vez que envía algo).</small>', c.chat_avatar_mode, [['server', 'Icono del servidor (automático)'], ['url', 'URL de una imagen'], ['none', 'El del webhook tal cual']])}
+    ${t('chat_avatar', 'URL del avatar del chat', c.chat_avatar, 'https://...')}
+    <div class="prow"><label>Probar<small>Guarda los ajustes y manda un mensaje de prueba.</small></label><div class="f"><button type="button" id="dc-chattest" onclick="dcChatTest()">Enviar mensaje de prueba</button></div></div>
+    <div class="prow"><label>Últimos envíos al chat<small>Qué salió, cuándo y desde dónde (consola, botón o cuenta atrás).</small></label><div class="f"><div id="dc-chatlog" style="font-size:12px"></div></div></div>
     <h4>Conexión</h4>
     ${ck('enabled', 'Activado', c.enabled)}
     ${sel('mode', 'Modo', c.mode, [['bot', 'Bot (token + canal)'], ['webhook', 'Webhook del canal']])}
@@ -170,17 +191,7 @@ async function tabDiscord() {
     ${sel('webhook_avatar_mode', 'Avatar del webhook<small>«Icono del servidor» lo pone como avatar del webhook (server-icon.png) y se actualiza solo si lo cambias; el mensaje se recrea una vez para que lo use.</small>', c.webhook_avatar_mode, [['server', 'Icono del servidor (automático)'], ['url', 'URL de una imagen'], ['none', 'El del webhook tal cual']])}
     ${t('webhook_avatar', 'URL del avatar', c.webhook_avatar, 'https://...')}
     <div class="prow"><label>Actualizar cada (segundos)<small>Mínimo 15. Cada actualización con TPS o lista de jugadores abre una conexión RCON.</small></label><div class="f"><input type="number" id="dc-interval" min="15" max="3600" value="${c.interval}" style="width:100px"></div></div>
-    <h4>Chat</h4>
-    <p class="mut" style="margin:0 0 6px">Lo que el panel difunde con <code>tellraw</code> y no pasa por el chat del juego: el <b>say</b> de la consola y los <b>avisos de la cuenta atrás</b> al apagar o reiniciar (los manda <code>mc-stop.sh</code> con <code>mc-discord</code>). Usa el mismo bot o webhook de arriba.</p>
-    ${ck('chat_relay', 'Enviar el say y la cuenta atrás al chat de Discord', c.chat_relay)}
-    ${t('chat_channel_id', 'ID del canal de chat<small>Vacío = el mismo canal del estado. Pon aquí el canal donde el mod de Discord ↔ Minecraft pone el chat.</small>', c.chat_channel_id, '123456789012345678', 240)}
-    <div class="prow"><label>URL del webhook del chat<small>Solo en modo webhook; vacía = el mismo webhook del estado. No se muestra una vez guardada.</small></label><div class="f"><input type="text" id="dc-chat_webhook" autocomplete="off" placeholder="${d.chat_webhook_set ? '•••••• guardada (déjalo vacío para conservarla)' : 'https://discord.com/api/webhooks/...'}" style="width:360px;max-width:100%">${d.chat_webhook_set ? ' <label class="mut"><input type="checkbox" id="dc-clrchook"> borrar</label>' : ''}</div></div>
-    ${t('chat_format', 'Formato del mensaje<small>Puedes usar {tag} (la etiqueta del say, p. ej. [server]), {message} y {server}. Admite markdown de Discord.</small>', c.chat_format, '📢 **{tag}** {message}', 300)}
-    ${t('chat_webhook_name', 'Nombre del webhook del chat<small>Distinto del nombre del estado. Admite {server}. Solo modo webhook (con un bot, el chat sale con el nombre y avatar del bot).</small>', c.chat_webhook_name, '{server} · chat', 240)}
-    ${sel('chat_avatar_mode', 'Avatar del webhook del chat<small>«Icono del servidor» pone server-icon.png como avatar de este webhook (la primera vez que envía algo).</small>', c.chat_avatar_mode, [['server', 'Icono del servidor (automático)'], ['url', 'URL de una imagen'], ['none', 'El del webhook tal cual']])}
-    ${t('chat_avatar', 'URL del avatar del chat', c.chat_avatar, 'https://...')}
-    <div class="prow"><label>Probar<small>Guarda los ajustes y manda un mensaje de prueba.</small></label><div class="f"><button type="button" onclick="dcChatTest()">Enviar mensaje de prueba</button></div></div>
-    <div class="prow"><label>Últimos envíos al chat<small>Qué salió, cuándo y desde dónde (consola, botón o cuenta atrás).</small></label><div class="f"><div id="dc-chatlog" style="font-size:12px"></div></div></div>
+    <div data-dcw="enabled">
     <h4>Aspecto (servidor encendido)</h4>
     ${t('title', 'Título', c.title, '{server}')}
     <div class="prow"><label>Descripción</label><div class="f"><textarea id="dc-description" class="mini" style="max-width:420px">${esc(c.description)}</textarea></div></div>
@@ -203,12 +214,13 @@ async function tabDiscord() {
     <div class="bar" style="margin-top:6px"><button type="button" onclick="dcAdd()">+ Campo personalizado</button><button type="button" onclick="dcAddDiv()">+ Divisor</button></div>
     <div class="prow"><label>Calibrar con Discord<small>Cada símbolo mide distinto según la tipografía de quien lo mira, y el único que cuenta es Discord. El bot manda un mensaje de prueba con líneas de distinta longitud y tú eliges la última que no se parte: de ahí sale el ancho real (se guarda y se usa siempre).</small></label><div class="f"><button type="button" id="dc-calbtn" onclick="dcCalStart()">Calibrar los divisores con Discord</button> <span class="mut" id="dc-calinfo">${Object.keys(d.glyph_px || {}).length ? 'Calibrado: ' + Object.entries(d.glyph_px).map(([k, v]) => esc(k.replace(/\u00a0/g, '␣')) + ' = ' + v + ' px').join(' · ') : 'Sin calibrar: usa los anchos medidos en tu navegador.'}</span><div id="dc-cal"></div></div></div>
     <div class="prow"><label>Ajuste del ancho de los divisores<small>El panel mide cada símbolo con la tipografía de Discord y estima el ancho del embed (sin la columna de la miniatura). Si aun así en Discord el divisor se pasa y baja de línea, baja este porcentaje; si se queda corto, súbelo.</small></label><div class="f"><input type="number" id="dc-divider_scale" min="30" max="300" value="${c.divider_scale}" style="width:90px"> %</div></div>
-    <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" onclick="dcSend(true)">Recrear mensaje</button></div>
+    </div>
+    <div class="bar" style="margin-top:14px"><button type="button" onclick="dcSave()">Guardar</button><button type="button" data-dcw="enabled" onclick="dcSend(false)">Guardar y actualizar ahora</button><button type="button" class="red" data-dcw="enabled" onclick="dcSend(true)">Recrear mensaje</button></div>
   </div>
-  <div class="rr dcpv"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4>
+  <div class="rr dcpv" data-dcw="enabled"><h4 style="margin-top:0">Vista previa <a onclick="dcPreview()">actualizar</a></h4>
     <div class="dcview mut">Ver como: <a class="on" data-v="" onclick="dcSetView('')">estado actual</a> · <a data-v="off" onclick="dcSetView('off')">cerrado</a> · <a data-v="starting" onclick="dcSetView('starting')">iniciando</a> · <a data-v="stopping" onclick="dcSetView('stopping')">cerrando</a></div>
     <div id="dc-pv" class="mut">Cargando...</div><div id="dc-pvn" class="mut" style="margin-top:6px;font-size:12px"></div></div>
-  <div class="rr dcvc"><h4 style="margin-top:0">Variables para los textos</h4>
+  <div class="rr dcvc" data-dcw="enabled"><h4 style="margin-top:0">Variables para los textos</h4>
     <p class="mut" style="margin:0 0 6px;font-size:12px">Haz clic en una variable para insertarla donde tengas el cursor (título, descripción, pie, texto cerrado o valor de un campo personalizado).</p>
     <table class="dcvars">${d.placeholders.map(p => `<tr onclick="dcInsertVar('${p.name}')" title="Insertar {${p.name}}"><td><code>{${p.name}}</code></td><td>${esc(p.desc)}</td></tr>`).join('')}</table></div></div>`;
   const form = document.querySelector('.dcs > .rr');
