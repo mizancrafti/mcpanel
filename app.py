@@ -3,6 +3,7 @@
 import array
 import atexit
 import base64
+import datetime
 import hashlib
 import ipaddress
 import gzip
@@ -2833,8 +2834,19 @@ DFIELDS = [  # id, etiqueta, activado, en línea
     ("uptime", "Tiempo activo", True, True), ("version", "Versión", True, True), ("address", "IP", False, True),
     ("mspt", "MSPT", False, True), ("gamemode", "Modo de juego", False, True), ("difficulty", "Dificultad", False, True),
     ("world", "Mundo", False, True), ("motd", "MOTD", False, False), ("playerlist", "Conectados", True, False),
+    ("lastjoin", "Última conexión", False, True), ("peak24", "Pico 24 h", False, True),
 ]
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━━━"
+# Anchos (px) calibrados con Discord de las piezas de divisor más usadas: valen por defecto en todos los servidores, y lo que calibres
+# tú (pestaña Status Discord → Calibrar con Discord) manda sobre ellos. Las claves llevan espacios duros (U+00A0), como las guarda la calibración.
+DEFAULT_GLYPH_PX = {
+    "\u00a0✩°｡⋆": 33.31, "·\u00a0": 6.45, "⋆｡°✩\u00a0": 36.27, "─": 8.24, "━": 7.88, "═": 9.77, "▬": 13.83, "✦\u00a0": 14.19,
+}
+
+
+def glyph_px(name):
+    """Anchos calibrados de las piezas de divisor: los de serie y, encima, los que calibró este servidor."""
+    return {**DEFAULT_GLYPH_PX, **dload().get(name, {}).get("glyph_px", {})}
 DISCORD_DEFAULT = {
     "enabled": False, "mode": "bot", "channel_id": "", "interval": 60,
     "title": "{server}", "description": "", "color_on": "#3fb950", "color_off": "#f85149", "color_starting": "#d29922", "color_stopping": "#e67e22",
@@ -2947,7 +2959,7 @@ def dsan(inp, base=None):
 
 def dcfg(name):
     cfg = dsan(dload().get(name, {}).get("cfg", {}), {**DISCORD_DEFAULT, "fields": None})
-    cfg["divider_px"].update(dload().get(name, {}).get("glyph_px", {}))  # calibrado con Discord > medido en el navegador
+    cfg["divider_px"].update(glyph_px(name))  # calibrado con Discord > medido en el navegador
     return cfg
 
 
@@ -2986,6 +2998,14 @@ DC_VARS = [  # (nombre, descripción) de los marcadores {x} que se pueden usar e
     ("next_update_rel", "Próxima actualización en relativo: «dentro de 40 segundos» (no sale en título ni pie)"),
     ("started", "Cuándo se encendió el servidor: fecha y hora, en la zona de quien lo mira (no sale en título ni pie)"),
     ("started_rel", "Cuándo se encendió en relativo: «hace 3 horas», se va refrescando solo (no sale en título ni pie)"),
+    ("last_join", "Nombre del último jugador que se conectó (sale de los logs del servidor)"),
+    ("last_join_rel", "Cuándo se conectó el último jugador en relativo: «hace 2 horas», se refresca solo (no sale en título ni pie)"),
+    ("last_join_time", "Cuándo se conectó el último jugador: fecha y hora, en la zona de quien lo mira (no sale en título ni pie)"),
+    ("last_join_text", "Cuándo se conectó el último jugador en texto normal («15/12 18:40», hora del servidor; vale para título y pie)"),
+    ("peak24", "Pico de jugadores conectados a la vez en las últimas 24 horas (número)"),
+    ("peak24_time", "A qué hora fue ese pico, en la hora de quien lo mira (no sale en título ni pie)"),
+    ("peak24_rel", "Cuándo fue el pico en relativo: «hace 5 horas» (no sale en título ni pie)"),
+    ("peak24_text", "A qué hora fue el pico en texto normal, hora del servidor (vale para título y pie)"),
     ("updated_text", "Hora de la última actualización en texto normal, hora del servidor (vale para título y pie)"),
     ("next_update_text", "Hora de la próxima actualización en texto normal, hora del servidor (vale para título y pie)"),
 ]
@@ -3084,6 +3104,104 @@ def clean_motd(t):
     return "\n".join(x.strip() for x in t.split("\n")).strip()
 
 
+# ---- actividad de jugadores: quién se conectó el último y el pico de conectados en 24 h, sacados de los logs del servidor
+# («X joined the game» / «X left the game» en latest.log y en logs/AAAA-MM-DD-N.log.gz). Así sale exacto aunque el panel no estuviera
+# mirando, y sobrevive a reinicios del panel. Cada log es una sesión del servidor y empieza con 0 conectados.
+LOG_EVT = re.compile(r"^\[(?:\d{1,2}[A-Za-z]{3}\d{4} )?(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\].*?: (\S+) (joined|left) the game\s*$")
+LOG_ARCHIVE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-\d+\.log(?:\.gz)?$")
+_logev_cache, _act_cache = {}, {}
+
+
+def log_events(path):
+    """[(segundos del día, nombre, 'joined'|'left'), ...] de un log, en orden (con caché mientras no cambie el archivo)."""
+    try:
+        stt = path.stat()
+    except OSError:
+        return []
+    key = (str(path), stt.st_mtime_ns, stt.st_size)
+    if key in _logev_cache:
+        return _logev_cache[key]
+    ev = []
+    try:
+        with (gzip.open(path, "rt", encoding="utf-8", errors="replace") if path.name.endswith(".gz") else open(path, encoding="utf-8", errors="replace")) as fh:
+            for line in fh:
+                if " the game" not in line:
+                    continue
+                m = LOG_EVT.match(line)
+                if m:
+                    ev.append((int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)), m.group(4), m.group(5)))
+    except (OSError, EOFError, gzip.BadGzipFile):
+        pass
+    if len(_logev_cache) > 200:
+        _logev_cache.clear()
+    _logev_cache[key] = ev
+    return ev
+
+
+def date_events(ev, end_day):
+    """Pone fecha a los eventos (el log solo trae la hora): se camina hacia atrás desde el día del último y cada vez que la hora sube, es el día anterior."""
+    out, day, prev = [], end_day, None
+    for secs, who, kind in reversed(ev):
+        if prev is not None and secs > prev:
+            day = day - datetime.timedelta(days=1)
+        prev = secs
+        out.append((time.mktime(day.timetuple()) + secs, who, kind))
+    out.reverse()
+    return out
+
+
+def player_activity(name, online_now=None, now=None):
+    """{'last_join': {'name', 'ts'} | None, 'peak': n, 'peak_ts': ts | None} (pico en las últimas 24 h)."""
+    now = now or time.time()
+    hit = _act_cache.get(name)
+    if hit and now - hit[0] < 20 and hit[2] == online_now:
+        return hit[1]
+    logs = ROOT / name / "logs"
+    sessions = []  # (eventos con fecha, sigue en marcha)
+    latest = logs / "latest.log"
+    if latest.is_file():
+        sessions.append((date_events(log_events(latest), datetime.date.fromtimestamp(latest.stat().st_mtime)), True))
+    arch = []
+    try:
+        for f in logs.iterdir():
+            m = LOG_ARCHIVE.match(f.name)
+            if m:
+                arch.append((tuple(int(x) for x in m.groups()), f.name, f))
+    except OSError:
+        pass
+    arch.sort(reverse=True)  # lo más reciente primero
+    ws = now - 86400
+    last, peak, peak_ts = None, 0, None
+    for i, (d, _, f) in enumerate(arch[:60]):
+        evd = date_events(log_events(f), datetime.date(*d))
+        if evd:
+            sessions.append((evd, False))
+    for evd, running in sessions:
+        for ts, who, kind in evd:
+            if kind == "joined" and (last is None or ts > last["ts"]):
+                last = {"name": who, "ts": int(ts)}
+        online, c_before, seen_after = set(), 0, False
+        for ts, who, kind in evd:
+            if ts < ws:
+                (online.add if kind == "joined" else online.discard)(who)
+                c_before = len(online)
+                continue
+            if not seen_after:  # primer evento dentro de la ventana: lo que había conectado al empezar las 24 h
+                seen_after = True
+                if c_before > peak:
+                    peak, peak_ts = c_before, int(ws)
+            (online.add if kind == "joined" else online.discard)(who)
+            if len(online) > peak:
+                peak, peak_ts = len(online), int(ts)
+        if running and not seen_after and c_before > peak:  # sesión en marcha sin movimientos en las últimas 24 h: seguían conectados
+            peak, peak_ts = c_before, int(ws)
+    if online_now is not None and online_now >= peak and online_now > 0:
+        peak, peak_ts = online_now, int(now)
+    out = {"last_join": last, "peak": peak, "peak_ts": peak_ts}
+    _act_cache[name] = (now, out, online_now)
+    return out
+
+
 def build_embed(name, cfg, st, icon=False, now=None):
     now = now or time.time()
     nxt = now + cfg["interval"]
@@ -3107,6 +3225,11 @@ def build_embed(name, cfg, st, icon=False, now=None):
         "world": p.get("level-name", "world"),
         "motd": (clean_motd(st["motd"]) or clean_motd(p.get("motd", "")) or off)[:1000],
     }
+    act = player_activity(name, st["online"] if on else None, now)
+    lj, pk, pkts = act["last_join"], act["peak"], act["peak_ts"]
+    dmy = lambda t: time.strftime("%d/%m %H:%M", time.localtime(t))
+    v["lastjoin"] = f"{lj['name']} · <t:{lj['ts']}:R>" if lj else off
+    v["peak24"] = f"{pk} · <t:{pkts}:t>" if pk and pkts else str(pk)
     hms = lambda t: time.strftime("%H:%M:%S", time.localtime(t))
     plain = (", ".join(sorted(st["names"], key=str.lower))[:1000] or "Nadie conectado") if on and st["online"] is not None else off
     ctx = {"server": name, "status": v["status"], "players": st["online"] if st["online"] is not None else "0",
@@ -3116,7 +3239,11 @@ def build_embed(name, cfg, st, icon=False, now=None):
            "updated": f"<t:{int(now)}:T>", "updated_rel": f"<t:{int(now)}:R>",
            "next_update": f"<t:{int(nxt)}:T>", "next_update_rel": f"<t:{int(nxt)}:R>",
            "updated_text": hms(now), "next_update_text": hms(nxt),
-           "started": f"<t:{started}:f>" if started else off, "started_rel": f"<t:{started}:R>" if started else off}
+           "started": f"<t:{started}:f>" if started else off, "started_rel": f"<t:{started}:R>" if started else off,
+           "last_join": lj["name"] if lj else off, "last_join_rel": f"<t:{lj['ts']}:R>" if lj else off, "last_join_time": f"<t:{lj['ts']}:f>" if lj else off,
+           "last_join_text": dmy(lj["ts"]) if lj else off,
+           "peak24": pk, "peak24_rel": f"<t:{pkts}:R>" if pkts else off, "peak24_time": f"<t:{pkts}:t>" if pkts else off,
+           "peak24_text": time.strftime("%H:%M", time.localtime(pkts)) if pkts else off}
     fill = lambda t: re.sub(r"\{(\w+)\}", lambda m: str(ctx.get(m.group(1), m.group(0))), t or "")
     fields = []
     for f in cfg["fields"]:
@@ -3292,7 +3419,7 @@ def discord_worker():
 def discord_get(name):
     server_dir(name)
     rec = dload().get(name, {})
-    return jsonify(cfg=dcfg(name), glyph_px=rec.get("glyph_px", {}), calibrating=bool(rec.get("calib")), token_set=bool(rec.get("token")), webhook_set=bool(rec.get("webhook_url")),
+    return jsonify(cfg=dcfg(name), glyph_px=glyph_px(name), calibrating=bool(rec.get("calib")), token_set=bool(rec.get("token")), webhook_set=bool(rec.get("webhook_url")),
                    chat_webhook_set=bool(rec.get("chat_webhook_url")),
                    message_id=rec.get("message_id"), last_error=rec.get("last_error"), last_ok=rec.get("last_ok"),
                    placeholders=[{"name": n, "desc": d} for n, d in DC_VARS])
@@ -3371,7 +3498,7 @@ def discord_preview(name):
     """Vista previa con la configuración sin guardar. Las estadísticas se cachean 15 s."""
     server_dir(name)
     cfg = dsan((request.json or {}).get("cfg"), dcfg(name))
-    cfg["divider_px"].update(dload().get(name, {}).get("glyph_px", {}))
+    cfg["divider_px"].update(glyph_px(name))
     c = _prev_cache.get(name)
     if c and time.time() - c[0] < 15:
         st = c[1]
@@ -3512,8 +3639,8 @@ def cal_delete(name, cfg):
 def discord_calibrate(name):
     server_dir(name)
     cfg = dsan((request.json or {}).get("cfg"), dcfg(name))
-    cfg["divider_px"].update(dload().get(name, {}).get("glyph_px", {}))
-    done = dload().get(name, {}).get("glyph_px", {})
+    cfg["divider_px"].update(glyph_px(name))
+    done = glyph_px(name)
     pieces = []
     for f in cfg["fields"]:
         if f["id"].startswith("divider") and f["on"] and f.get("auto", True):
